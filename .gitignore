@@ -1,0 +1,7 @@
+/target/
+/.work/
+**/*.rs.bk
+*.swp
+.DS_Store
+__pycache__/
+*.py[cod]
