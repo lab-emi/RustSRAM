@@ -37,6 +37,11 @@ fn generated_logic_matches_the_model() {
         spec("rf_16x8_reg_ce", 16, 8, "2r1w", "registered_read = true\nchip_enable = true"),
         spec("rf_32x8_mux4", 32, 8, "1r1w", "column_mux = 4"),
         spec("rf_64x4_mux2_reg", 64, 4, "2r2w", "column_mux = 2\nregistered_read = true"),
+        spec("rf_16x8_2r2w", 16, 8, "2r2w", ""),
+        spec("rf_15x4_3r3w", 15, 4, "3r3w", ""),
+        spec("rf_16x8_4r4w", 16, 8, "4r4w", "chip_enable = true"),
+        spec("rf_16x16_bytemask_2w", 16, 16, "2r2w", "write_mask = \"byte\""),
+        spec("rf_12x8_bitmask_4w", 12, 8, "3r4w", "write_mask = \"bit\""),
         spec("rf_2x1", 2, 1, "1r1w", ""),
         spec("rf_256x8", 256, 8, "1r1w", ""),
     ];
@@ -47,5 +52,8 @@ fn generated_logic_matches_the_model() {
         println!("{}: {} instances, {:?}: {}; control rejected: {:?}", spec.name, rf.design.insts.len(), record.status, record.summary, record.control_rejected);
         assert_eq!(record.status, CheckStatus::Passed, "{}: {}", spec.name, record.summary);
         assert_eq!(record.control_rejected, Some(true), "{}: the control was not rejected", spec.name);
+        // The RTL used for area comparisons with synthesis is the same memory.
+        let rtl = logic::simulate_rtl(&spec, &rf.design, &dir.join("rtl"), 3000, 1).unwrap();
+        assert!(rtl.checks > 0 && rtl.mismatches == 0, "{}: the RTL differs from the model in {} of {} samples", spec.name, rtl.mismatches, rtl.checks);
     }
 }

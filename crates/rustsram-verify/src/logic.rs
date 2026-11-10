@@ -76,6 +76,24 @@ pub fn simulate(
     parse_result(&text).ok_or_else(|| ToolError::Failed { tool: "vvp".into(), status: 0, log: run.log })
 }
 
+/// Simulates the flip-flop RTL of `spec` against its behavioural model for `cycles` random
+/// cycles: the RTL whose synthesis gives the area a macro is compared with must describe
+/// the same memory.
+pub fn simulate_rtl(spec: &MemorySpec, design: &Design, dir: &Path, cycles: u32, seed: u32) -> Result<SimCount, ToolError> {
+    let io = |source| ToolError::Io { tool: "filesystem".into(), source };
+    fs::create_dir_all(dir).map_err(io)?;
+    let dut = format!("{}_rtl", spec.name);
+    let reference = format!("{}_model", spec.name);
+    fs::write(dir.join("rtl.v"), verilog::rtl(spec, design, &dut)).map_err(io)?;
+    fs::write(dir.join("model.v"), verilog::behavioral(spec, design, &reference)).map_err(io)?;
+    fs::write(dir.join("tb.v"), verilog::testbench(spec, design, &dut, &reference, cycles, 40_000, seed)).map_err(io)?;
+    let args: Vec<String> = ["-g2005", "-o", "sim.vvp", "-s", "tb", "rtl.v", "model.v", "tb.v"].iter().map(|s| s.to_string()).collect();
+    tools::run("iverilog", &args, dir, &dir.join("iverilog.log"), Limits::SMALL)?;
+    let run = tools::run("vvp", &["-n".into(), "sim.vvp".into()], dir, &dir.join("vvp.log"), Limits::SMALL)?;
+    let text = fs::read_to_string(&run.log).map_err(io)?;
+    parse_result(&text).ok_or_else(|| ToolError::Failed { tool: "vvp".into(), status: 0, log: run.log })
+}
+
 fn parse_result(text: &str) -> Option<SimCount> {
     let line = text.lines().find(|l| l.starts_with("RESULT "))?;
     let field = |key: &str| -> Option<u64> {

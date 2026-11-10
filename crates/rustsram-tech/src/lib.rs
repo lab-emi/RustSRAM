@@ -145,6 +145,9 @@ pub struct StdCells {
     pub spice: String,
     /// Verilog models of the cells, relative to the PDK root.
     pub verilog: Vec<String>,
+    /// Liberty file of the cells, relative to the PDK root, with `{corner}` for the
+    /// `stdcell_liberty` of a corner.
+    pub liberty: String,
     /// Filler cells by width in sites, widest first.
     pub fillers: Vec<(u32, String)>,
     /// Roles of the cells the register-file generator instantiates.
@@ -181,6 +184,10 @@ pub struct Corner {
     pub mos_section: String,
     /// Suffix of the vendor Liberty files of the standard cells for this point.
     pub stdcell_liberty: String,
+    /// Section of the MOS corner library with device mismatch at this point, if the PDK
+    /// has one.
+    #[serde(default)]
+    pub mismatch_section: Option<String>,
 }
 
 /// Simulation models.
@@ -192,9 +199,52 @@ pub struct Models {
     pub osdi_dir: String,
     /// OSDI files the MOS models need.
     pub osdi: Vec<String>,
-    /// Section of `mos_lib` for mismatch runs, if the PDK has one.
-    #[serde(default)]
-    pub mismatch_section: Option<String>,
+}
+
+/// Parasitic extraction of a layout for simulation.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Extract {
+    /// Executable that extracts.
+    pub tool: String,
+    /// Start-up file of the tool for this PDK, relative to the PDK root.
+    pub rcfile: String,
+    /// What the extracted netlist contains, as recorded in the scope of every check
+    /// that uses it.
+    pub parasitics: String,
+    /// Device name of the pull-up transistor of logic gates in the extracted netlist.
+    pub pull_up_model: String,
+}
+
+/// Settings of the circuit simulator for post-layout runs.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Simulation {
+    /// Executable.
+    pub tool: String,
+    /// Relative tolerance.
+    pub reltol: f64,
+    /// Absolute current tolerance in amperes.
+    pub abstol: f64,
+    /// Absolute voltage tolerance in volts.
+    pub vntol: f64,
+    /// Charge tolerance in coulombs.
+    pub chgtol: f64,
+    /// Integration method.
+    pub method: String,
+    /// Suggested time step in picoseconds.
+    pub step_ps: f64,
+    /// Largest internal time step in picoseconds.
+    pub max_step_ps: f64,
+    /// Transition time of every input, rail to rail, in picoseconds.
+    pub input_slew_ps: f64,
+    /// Capacitance on every output in femtofarads.
+    pub output_load_ff: f64,
+    /// An output counts as a logic level only within this fraction of the supply from
+    /// the rail.
+    pub level_margin: f64,
+    /// Clock period of functional runs of a register file in picoseconds.
+    pub regfile_period_ps: f64,
+    /// Samples of device mismatch per functional check.
+    pub mismatch_samples: u32,
 }
 
 /// The PDK's own checks.
@@ -267,6 +317,10 @@ pub struct Tech {
     pub corners: Vec<Corner>,
     /// Simulation models.
     pub models: Models,
+    /// Parasitic extraction.
+    pub extract: Extract,
+    /// Simulator settings.
+    pub simulation: Simulation,
     /// Checks.
     pub checks: Checks,
 }
@@ -326,12 +380,25 @@ impl Tech {
     pub fn load(path: &Path) -> Result<Tech, TechError> {
         let text = fs::read_to_string(path)
             .map_err(|source| TechError::Io { path: path.to_path_buf(), source })?;
-        let tech: Tech = toml::from_str(&text).map_err(|e| TechError::Parse {
-            path: path.to_path_buf(),
+        Self::parse(&text, path)
+    }
+
+    /// Parses a description; `origin` names the text in error messages.
+    pub fn parse(text: &str, origin: &Path) -> Result<Tech, TechError> {
+        let tech: Tech = toml::from_str(text).map_err(|e| TechError::Parse {
+            path: origin.to_path_buf(),
             message: e.to_string(),
         })?;
         tech.validate()?;
         Ok(tech)
+    }
+
+    /// The text of the description shipped with RustSRAM for the named PDK.
+    pub fn builtin(name: &str) -> Option<&'static str> {
+        match name {
+            "ihp-sg13g2" => Some(include_str!("../../../tech/ihp-sg13g2.toml")),
+            _ => None,
+        }
     }
 
     fn validate(&self) -> Result<(), TechError> {

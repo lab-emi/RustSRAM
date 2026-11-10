@@ -7,8 +7,9 @@
 //! only start after the registered select, data and mask have settled, and it ends half a
 //! cycle before they can change again. No latch gate is a function of an unregistered input.
 //!
-//! Reading is static logic: one NAND per bit and read port (`stored bit AND row select`),
-//! reduced by alternating NAND/NOR levels of up to four inputs. Unregistered read data
+//! Reading is static logic: `stored bit AND word select`, taken for two words of adjacent
+//! rows by one AND-OR-INVERT gate where the read ports pair up (one NAND per word
+//! otherwise), then reduced by alternating NAND/NOR levels of up to four inputs. Unregistered read data
 //! follows the read address; registered read data is captured at the rising edge of `RCLK`.
 //!
 //! Cells are named by role; the technology description binds each role to a library cell.
@@ -41,6 +42,10 @@ pub struct Regfile {
     pub columns: Vec<PlanColumn>,
     /// Number of delay cells between the clock and the write pulse.
     pub delay_cells: u32,
+    /// For each bit, whether its storage column lies to the right of the read-tree strip it
+    /// feeds. Such a column is filled right to left, so that the read gates, which come last
+    /// in every bit, end up next to the strip.
+    pub right_of_strip: Vec<bool>,
 }
 
 /// Tunable choices of the generator.
@@ -180,6 +185,28 @@ impl Builder<'_> {
             nets.push(self.gate(role, out_pin, zone, &format!("{name}_f{c}"), &[src])?);
         }
         Ok(Fan { copies: nets, per_copy, used: 0 })
+    }
+
+    /// From active-low requests `lows[m]` of ports in rising priority, the active-high
+    /// "port m requests and no higher port does", each as a fan over `sinks`.
+    fn prioritise(&mut self, zone: Zone, name: &str, lows: &[NetId], sinks: usize) -> Result<Vec<Fan>, GenError> {
+        let mut highs: Vec<NetId> = Vec::with_capacity(lows.len());
+        for (m, low) in lows.iter().enumerate().rev() {
+            let net = if highs.is_empty() {
+                self.inv(zone, &format!("{name}_p{m}"), *low)?
+            } else {
+                let mut ins = vec![*low];
+                ins.extend(highs.iter().copied());
+                self.nor(zone, &format!("{name}_p{m}"), &ins)?
+            };
+            highs.push(net);
+        }
+        highs.reverse();
+        let mut fans = Vec::with_capacity(highs.len());
+        for (m, net) in highs.into_iter().enumerate() {
+            fans.push(self.fan(zone, &format!("{name}_p{m}"), net, sinks, false)?);
+        }
+        Ok(fans)
     }
 
     /// A buffer tree from `src` (assumed strongly driven) to groups of sinks. Each group
@@ -332,7 +359,7 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: RegfileOptions) -> Result<
     // Flip-flops of the control corner: per write port the address and the enable.
     let corner_flops = n_write as usize * (a + 1);
     // Flip-flops below each bit: write data, and the mask of a group below its first bit.
-    let column_flops = |bit: u32| n_write as usize * (1 + usize::from(masked && bit % granule == 0));
+    let column_flops = |bit: u32| n_write as usize * (1 + usize::from(masked && bit.is_multiple_of(granule)));
     const CLOCK_GROUP: u32 = 4;
     let mut clock_groups: Vec<(Zone, usize)> = vec![(corner, corner_flops)];
     for first in (0..width).step_by(CLOCK_GROUP as usize) {
@@ -430,7 +457,15 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: RegfileOptions) -> Result<
 
     // ---- write data and mask registers below the bits -------------------------------------
     let words_usize = words as usize;
-    // wdq[m][bit]: registered write data as a fan over all words.
+    // With several write ports, the latch input of a bit is selected among the ports. One
+    // AND-OR-INVERT gate takes two ports, from inverted data columns and one select per
+    // port that is already prioritised (the highest port that writes wins); it is smaller
+    // than a multiplexer per extra port. The selects cost gates per word, or per mask
+    // group of a word, so with narrow mask groups a multiplexer chain is smaller.
+    let combined = masked && n_write > 1;
+    let and_or_select = n_write > 1 && (!combined || granule >= 4);
+    // wdq[m][bit]: registered write data as a fan over all words (inverted for the
+    // AND-OR-INVERT select).
     let mut wdq: Vec<Vec<Fan>> = Vec::new();
     let mut mq: Vec<Vec<Fan>> = Vec::new();
     for m in 0..n_write as usize {
@@ -448,7 +483,7 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: RegfileOptions) -> Result<
             let clk = column_clk[(bit / CLOCK_GROUP) as usize].take();
             let q = b.d.net(&format!("n_w{m}_dq{bit}"));
             b.cell("dff", zone, &format!("w{m}_d_q{bit}"), &[("d", w_data[m][bit as usize]), ("clk", clk), ("reset_n", reset), ("q", q)])?;
-            data.push(b.fan(zone, &format!("w{m}_d{bit}"), q, words_usize, false)?);
+            data.push(b.fan(zone, &format!("w{m}_d{bit}"), q, words_usize, and_or_select)?);
         }
         wdq.push(data);
         let mut masks = Vec::new();
@@ -487,9 +522,12 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: RegfileOptions) -> Result<
         rsel.push(sel);
     }
 
-    // ---- per word: write pulse, data multiplexers, latches, read gates --------------------
-    // hit[n][bit]: per word, the active-low "selected and stored 1" with its row.
-    let mut hit: Vec<Vec<Vec<(NetId, u32)>>> = vec![vec![Vec::with_capacity(words_usize); width as usize]; n_read as usize];
+    // Whether the storage latch of this technology has a reset pin to tie off.
+    let latch_has_reset = tech.role("latch").map_err(|e| GenError::Tech(e.to_string()))?.pins.contains_key("reset_n");
+
+    // ---- per word: write pulse, data multiplexers, latches --------------------------------
+    // stored[w][bit]: the output of the latch of every bit.
+    let mut stored: Vec<Vec<NetId>> = Vec::with_capacity(words_usize);
     for w in 0..words {
         let (row, k) = (w / cm, w % cm);
         let zone = periphery(row);
@@ -499,10 +537,9 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: RegfileOptions) -> Result<
         // several ports are combined, and ports 1.. for the data multiplexers.
         let mut wsel: Vec<Option<Fan>> = Vec::with_capacity(n_write as usize);
         for m in 0..n_write as usize {
-            // With masks of several ports, the multiplexers are steered per mask group by
-            // "this port writes this group", not by the word select alone.
-            let combined = masked && n_write > 1;
-            let mux_sinks = if m > 0 && !combined { width as usize } else { 0 };
+            // With masks of several ports, the data is steered per mask group by "this port
+            // writes this group", not by the word select alone.
+            let mux_sinks = if m > 0 && !combined && !and_or_select { width as usize } else { 0 };
             let mask_sinks = if combined { mask_groups as usize } else { 0 };
             wsel.push(if mux_sinks + mask_sinks > 0 {
                 Some(b.fan(zone, &format!("w{m}_selh_{tag}"), wselb[m][w as usize], mux_sinks + mask_sinks, true)?)
@@ -515,7 +552,10 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: RegfileOptions) -> Result<
         // term[g][m]: active low, "port m writes mask group g of this word", for the
         // multiplexers of that group.
         let mut term: Vec<Vec<Fan>> = Vec::new();
-        if masked && n_write > 1 {
+        // pick[g][m]: active high, "port m is the highest port that writes group g of this
+        // word" (one group without masks), for the AND-OR-INVERT select.
+        let mut pick: Vec<Vec<Fan>> = Vec::new();
+        if combined {
             for g in 0..mask_groups {
                 let gzone = Zone::Bit { row, bit: g * granule };
                 let mut terms = Vec::new();
@@ -525,9 +565,15 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: RegfileOptions) -> Result<
                     let name = format!("w{m}_mt_{tag}_g{g}");
                     let t = b.nand(gzone, &name, &[s, mq[m][g as usize].take()])?;
                     terms.push(t);
-                    fans.push(b.fan(gzone, &name, t, granule as usize + 1, false)?);
+                    if !and_or_select {
+                        fans.push(b.fan(gzone, &name, t, granule as usize + 1, false)?);
+                    }
                 }
-                term.push(fans);
+                if and_or_select {
+                    pick.push(b.prioritise(gzone, &format!("wpk_{tag}_g{g}"), &terms, granule as usize)?);
+                } else {
+                    term.push(fans);
+                }
                 // All terms high: no port writes this group.
                 let (none_b, active_low) = b.and_reduce(gzone, &format!("wnone_{tag}_g{g}"), &terms)?;
                 let none = if active_low { b.inv(gzone, &format!("wnone_h_{tag}_g{g}"), none_b)? } else { none_b };
@@ -535,6 +581,10 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: RegfileOptions) -> Result<
                 gate.push(b.fan(gzone, &format!("wp_{tag}_g{g}"), pulse, granule as usize, false)?);
             }
         } else {
+            if and_or_select {
+                let lows: Vec<NetId> = (0..n_write as usize).map(|m| wselb[m][w as usize]).collect();
+                pick.push(b.prioritise(zone, &format!("wpk_{tag}"), &lows, width as usize)?);
+            }
             // One pulse per word: no port selects it -> all active-low selects high.
             let none = if n_write == 1 {
                 wselb[0][w as usize]
@@ -555,29 +605,94 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: RegfileOptions) -> Result<
                 gate.push(b.fan(zone, &format!("wp_{tag}"), pulse, width as usize, false)?);
             }
         }
+        let mut word_q = Vec::with_capacity(width as usize);
         for bit in 0..width {
             let bzone = Zone::Bit { row, bit };
             let btag = format!("{tag}_b{bit}");
             let mut d = wdq[0][bit as usize].take();
-            for m in 1..n_write as usize {
-                let x = b.d.net(&format!("n_wmux{m}_{btag}"));
-                let data = wdq[m][bit as usize].take();
-                if term.is_empty() {
-                    let s = wsel[m].as_mut().expect("select fan exists").take();
-                    b.cell("mux2", bzone, &format!("wmux{m}_{btag}"), &[("a0", d), ("a1", data), ("s", s), ("x", x)])?;
-                } else {
-                    // The term is active low: 0 selects this port's data.
-                    let s = term[(bit / granule) as usize][m].take();
-                    b.cell("mux2", bzone, &format!("wmux{m}_{btag}"), &[("a0", data), ("a1", d), ("s", s), ("x", x)])?;
+            if and_or_select {
+                // d = NOT(OR over the ports of: inverted data AND pick). Two ports per
+                // AND-OR-INVERT gate, a NAND for a third; their outputs are ANDed.
+                let picks = &mut pick[if combined { (bit / granule) as usize } else { 0 }];
+                let mut parts = Vec::new();
+                let mut first = Some((d, picks[0].take()));
+                for m in 1..n_write as usize {
+                    let this = (wdq[m][bit as usize].take(), picks[m].take());
+                    match first.take() {
+                        Some((d0, p0)) => {
+                            let y = b.d.net(&format!("n_wsel{m}_{btag}"));
+                            b.cell("aoi22", bzone, &format!("wsel{m}_{btag}"), &[("a1", d0), ("a2", p0), ("b1", this.0), ("b2", this.1), ("y", y)])?;
+                            parts.push(y);
+                        }
+                        None => first = Some(this),
+                    }
                 }
-                d = x;
+                if let Some((d2, p2)) = first {
+                    parts.push(b.nand(bzone, &format!("wsel_last_{btag}"), &[d2, p2])?);
+                }
+                d = if parts.len() == 1 { parts[0] } else { b.gate("and2", "x", bzone, &format!("wsel_{btag}"), &parts)? };
+            } else {
+                for m in 1..n_write as usize {
+                    let x = b.d.net(&format!("n_wmux{m}_{btag}"));
+                    let data = wdq[m][bit as usize].take();
+                    if term.is_empty() {
+                        let s = wsel[m].as_mut().expect("select fan exists").take();
+                        b.cell("mux2", bzone, &format!("wmux{m}_{btag}"), &[("a0", d), ("a1", data), ("s", s), ("x", x)])?;
+                    } else {
+                        // The term is active low: 0 selects this port's data.
+                        let s = term[(bit / granule) as usize][m].take();
+                        b.cell("mux2", bzone, &format!("wmux{m}_{btag}"), &[("a0", data), ("a1", d), ("s", s), ("x", x)])?;
+                    }
+                    d = x;
+                }
             }
             let q = b.d.net(&format!("n_q_{btag}"));
             let g = if masked { (bit / granule) as usize } else { 0 };
-            b.cell("latch", bzone, &format!("bit_{btag}"), &[("d", d), ("gate", gate[g].take()), ("q", q)])?;
-            for n in 0..n_read as usize {
-                let h = b.nand(bzone, &format!("r{n}_hit_{btag}"), &[q, rsel[n][w as usize].take()])?;
-                hit[n][bit as usize].push((h, row));
+            let mut conns = vec![("d", d), ("gate", gate[g].take()), ("q", q)];
+            if latch_has_reset {
+                // The tie cell of the bit's column, which also holds its registers in reset-off.
+                conns.push(("reset_n", column_tie[bit as usize].expect("the data register of this bit made the tie")));
+            }
+            b.cell("latch", bzone, &format!("bit_{btag}"), &conns)?;
+            word_q.push(q);
+        }
+        stored.push(word_q);
+    }
+
+    // ---- read gates -------------------------------------------------------------------------
+    // hit[n][bit]: active low, "a selected word stores 1 in this bit", with its row. Two
+    // words in adjacent rows share one AND-OR-INVERT gate per read port; the gates of
+    // even ports sit in the lower row of the pair and those of odd ports in the upper row,
+    // so both rows grow by the same width. A port left over by an odd port count, and a
+    // row left over by an odd row count, use one NAND per word.
+    let mut hit: Vec<Vec<Vec<(NetId, u32)>>> = vec![vec![Vec::with_capacity(words_usize); width as usize]; n_read as usize];
+    let paired_ports = (n_read - n_read % 2) as usize;
+    for bit in 0..width {
+        for low in (0..rows).step_by(2) {
+            let pair = low + 1 < rows;
+            for k in 0..cm {
+                let (w0, w1) = ((low * cm + k) as usize, ((low + 1) * cm + k) as usize);
+                for n in 0..n_read as usize {
+                    if pair && n < paired_ports {
+                        let home = if n % 2 == 0 { low } else { low + 1 };
+                        let name = format!("r{n}_hit_r{low}_k{k}_b{bit}");
+                        let h = b.d.net(&format!("n_{name}"));
+                        let (s0, s1) = (rsel[n][w0].take(), rsel[n][w1].take());
+                        b.cell(
+                            "aoi22",
+                            Zone::Bit { row: home, bit },
+                            &name,
+                            &[("a1", stored[w0][bit as usize]), ("a2", s0), ("b1", stored[w1][bit as usize]), ("b2", s1), ("y", h)],
+                        )?;
+                        hit[n][bit as usize].push((h, home));
+                    } else {
+                        for (w, row) in [(w0, low), (w1, low + 1)].into_iter().take(if pair { 2 } else { 1 }) {
+                            let name = format!("r{n}_hit_r{row}_k{k}_b{bit}");
+                            let h = b.nand(Zone::Bit { row, bit }, &name, &[stored[w][bit as usize], rsel[n][w].take()])?;
+                            hit[n][bit as usize].push((h, row));
+                        }
+                    }
+                }
             }
         }
     }
@@ -647,6 +762,7 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: RegfileOptions) -> Result<
 
     // ---- floorplan columns ------------------------------------------------------------------
     let mut columns = vec![PlanColumn::Periphery];
+    let mut right_of_strip = vec![false; width as usize];
     for group in 0..width.div_ceil(share) {
         let first = group * share;
         let last = (first + share).min(width);
@@ -657,7 +773,8 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: RegfileOptions) -> Result<
         columns.push(PlanColumn::Strip(group));
         for bit in left..last {
             columns.push(PlanColumn::Bit(bit));
+            right_of_strip[bit as usize] = true;
         }
     }
-    Ok(Regfile { design: b.d, rows, columns, delay_cells: options.delay_cells })
+    Ok(Regfile { design: b.d, rows, columns, delay_cells: options.delay_cells, right_of_strip })
 }

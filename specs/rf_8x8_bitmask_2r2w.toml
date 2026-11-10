@@ -1,0 +1,8 @@
+# Two write ports with a bit mask each: the densest write logic per bit.
+name = "rf_8x8_bitmask_2r2w"
+product = "regfile"
+pdk = "ihp-sg13g2"
+words = 8
+width = 8
+ports = "2r2w"
+write_mask = "bit"

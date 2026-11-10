@@ -33,11 +33,14 @@ pub struct PhysicalOptions {
     pub route: RouteOptions,
     /// Distance between pairs of power stripes, in vertical tracks.
     pub stripe_pitch: u32,
+    /// Most routing layers above the pin layer that may be used when the nets do not fit
+    /// in `route.layers`.
+    pub max_layers: u32,
 }
 
 impl Default for PhysicalOptions {
     fn default() -> Self {
-        Self { route: RouteOptions::default(), stripe_pitch: 48 }
+        Self { route: RouteOptions::default(), stripe_pitch: 48, max_layers: 4 }
     }
 }
 
@@ -144,10 +147,11 @@ impl Draw {
         }
         let overhang = round_up(overhang, grid);
         let min_length = round_up((layer.min_area + layer.width - 1) / layer.width, 2 * grid);
-        // The pad: as wide as the neighbouring tracks allow, as long as the area needs.
-        let pad_width = (pitch_across - layer.space).min(layer.wide_width).max(layer.width);
-        let pad_width = pad_width.div_euclid(2 * grid) * 2 * grid;
-        let pad_length = round_up((layer.min_area + pad_width - 1) / pad_width, 2 * grid).max(2 * overhang);
+        let (pad_width, pad_length) = crate::access::pad_size(tech, index);
+        let pad_length = pad_length.max(2 * overhang);
+        if pad_width > (pitch_across - layer.space).min(layer.wide_width) {
+            return Err(GenError::Tech(format!("{}: a pad of the minimum area does not fit between its neighbours", layer.name)));
+        }
         let d = Self {
             vertical,
             half_width: layer.width / 2,
@@ -180,7 +184,22 @@ impl Draw {
 }
 
 /// Builds the macro of a register file: placement, power, pins, routing and layout.
-pub fn implement(mut rf: Regfile, tech: &Tech, cells: &LeafLibrary, opts: &PhysicalOptions) -> Result<Macro, GenError> {
+///
+/// Routing starts with the number of layers in `opts.route.layers`. When the nets do not
+/// fit, one more layer is added, up to `opts.max_layers`; the number used is in the
+/// statistics, and the LEF blocks only the layers that carry metal.
+pub fn implement(rf: Regfile, tech: &Tech, cells: &LeafLibrary, opts: &PhysicalOptions) -> Result<Macro, GenError> {
+    let most = opts.max_layers.max(opts.route.layers).min(tech.routing.len().saturating_sub(1) as u32);
+    let mut options = *opts;
+    loop {
+        match implement_with(rf.clone(), tech, cells, &options) {
+            Err(GenError::Route(_)) if options.route.layers < most => options.route.layers += 1,
+            other => return other,
+        }
+    }
+}
+
+fn implement_with(mut rf: Regfile, tech: &Tech, cells: &LeafLibrary, opts: &PhysicalOptions) -> Result<Macro, GenError> {
     let fp = place(&mut rf, tech, cells)?;
     let design = rf.design;
     let (px, py) = (tech.grid.pitch_x, tech.grid.pitch_y);
@@ -231,7 +250,7 @@ pub fn implement(mut rf: Regfile, tech: &Tech, cells: &LeafLibrary, opts: &Physi
                 s.nodes.push(grid.id(layer, ix, iy));
                 s.vias.push(grid.id(layer, ix, iy));
             }
-            s.access.push(Access { ix, iy, patch: None, cost: 0.0 });
+            s.access.push(Access { ix, iy, patch: None, dx: 0, dy: 0, cost: 0.0 });
         }
     }
     for s in &mut supply {
@@ -285,7 +304,7 @@ pub fn implement(mut rf: Regfile, tech: &Tech, cells: &LeafLibrary, opts: &Physi
     let index = PinLayerIndex::build(&design, tech, cells, fp.width, fp.height)?;
     let net_pins = design.net_pins();
     let mut port_of_net: BTreeMap<u32, usize> = BTreeMap::new();
-    for (&port, _) in &port_track {
+    for &port in port_track.keys() {
         if port_of_net.insert(design.ports[port].net.0, port).is_some() {
             return Err(GenError::Internal(format!("net {} has two ports", design.nets[design.ports[port].net.0 as usize])));
         }
@@ -385,9 +404,14 @@ pub fn implement(mut rf: Regfile, tech: &Tech, cells: &LeafLibrary, opts: &Physi
         let v = via_index(0)?;
         for a in &r.access {
             let h = access_via.size / 2;
-            cuts.push(Cut { via: v, rect: Rect::centered(a.ix as Dbu * px, a.iy as Dbu * py, h, h), net: NetId(r.net) });
+            let (cx, cy) = (a.ix as Dbu * px + a.dx, a.iy as Dbu * py + a.dy);
+            cuts.push(Cut { via: v, rect: Rect::centered(cx, cy, h, h), net: NetId(r.net) });
             if let Some(patch) = a.patch {
                 wires.push(Wire { layer: 0, rect: patch, net: NetId(r.net) });
+            }
+            if a.dx != 0 || a.dy != 0 {
+                // The wire on the track does not enclose a shifted cut: add a landing there.
+                wires.push(Wire { layer: 1, rect: Rect::centered(cx, cy, h + access_via.enc_above, h + access_via.endcap_above), net: NetId(r.net) });
             }
         }
     }

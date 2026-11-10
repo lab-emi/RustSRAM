@@ -13,11 +13,17 @@ use rustsram_spec::{CheckStatus, MemorySpec};
 use rustsram_tech::Tech;
 use rustsram_verify::gates;
 
-fn spec(name: &str, words: u32, width: u32, ports: &str, extra: &str) -> MemorySpec {
-    MemorySpec::from_toml(&format!(
-        "name = \"{name}\"\nproduct = \"regfile\"\npdk = \"ihp-sg13g2\"\nwords = {words}\nwidth = {width}\nports = \"{ports}\"\n{extra}"
-    ))
-    .unwrap()
+/// The reference set of register files: every specification in `specs/` whose name starts
+/// with `rf_`, in name order.
+fn reference_set() -> Vec<MemorySpec> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../specs");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "toml") && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("rf_")))
+        .collect();
+    files.sort();
+    files.iter().map(|f| MemorySpec::from_file(f).unwrap_or_else(|e| panic!("{}: {e}", f.display()))).collect()
 }
 
 #[test]
@@ -27,16 +33,7 @@ fn register_files_pass_the_pdk_decks_and_controls_fail() {
     let tech = Tech::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tech/ihp-sg13g2.toml")).unwrap();
     let cells = LeafLibrary::load_stdcells(&tech, &root).unwrap();
     let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("regfile_physical");
-    let all = [
-        spec("rf_8x4_1r1w", 8, 4, "1r1w", ""),
-        spec("rf_16x8_2r1w", 16, 8, "2r1w", ""),
-        spec("rf_16x8_1r2w", 16, 8, "1r2w", ""),
-        spec("rf_16x16_bytemask", 16, 16, "1r1w", "write_mask = \"byte\""),
-        spec("rf_8x8_bitmask_2w", 8, 8, "2r2w", "write_mask = \"bit\""),
-        spec("rf_16x8_reg_ce", 16, 8, "2r1w", "registered_read = true\nchip_enable = true"),
-        spec("rf_32x8_mux4", 32, 8, "1r1w", "column_mux = 4"),
-        spec("rf_32x32_2r1w", 32, 32, "2r1w", ""),
-    ];
+    let all = reference_set();
     let wanted = std::env::var("RUSTSRAM_PHYSICAL_SPECS").ok();
     let mut failures = Vec::new();
     for spec in all.iter().filter(|s| wanted.as_ref().is_none_or(|w| w.split(',').any(|n| n == s.name))) {
@@ -50,13 +47,14 @@ fn register_files_pass_the_pdk_decks_and_controls_fail() {
             std::fs::write(dir.join(&names[key]), bytes).unwrap();
         }
         println!(
-            "{}: {} x {} um, {} cells, {} nets in {} rounds",
+            "{}: {} x {} um, {} cells, {} nets in {} rounds on {} layers",
             spec.name,
             tech.um(m.floorplan.width),
             tech.um(m.floorplan.height),
             m.design.insts.len(),
             m.stats.nets,
-            m.stats.iterations
+            m.stats.iterations,
+            m.stats.layers
         );
         let records = gates::physical_gates(&m, &tech, &cells, &root, &dir.join(&names["gds"]), &dir.join(&names["cdl"]), &dir, &dir.join("checks"), 4);
         for (name, r) in &records {

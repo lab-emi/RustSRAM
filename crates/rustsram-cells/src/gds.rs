@@ -210,7 +210,7 @@ impl Element {
             }
             PATHTYPE => self.pathtype = int2(body)? as u8,
             XY => {
-                if body.len() % 8 != 0 {
+                if !body.len().is_multiple_of(8) {
                     return Err("XY length is not a multiple of 8".into());
                 }
                 self.xy = body
@@ -374,7 +374,7 @@ struct Writer {
 impl Writer {
     fn rec(&mut self, rec: u8, dtype: u8, body: &[u8]) {
         let len = body.len() + 4;
-        debug_assert!(len <= u16::MAX as usize && len % 2 == 0);
+        debug_assert!(len <= u16::MAX as usize && len.is_multiple_of(2));
         self.out.extend_from_slice(&(len as u16).to_be_bytes());
         self.out.push(rec);
         self.out.push(dtype);

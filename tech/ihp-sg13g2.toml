@@ -28,8 +28,15 @@ revision = "5cccb161f7492697cfa52eb14dc03beb00bdca9e"
 "libs.tech/klayout/tech/drc/rule_decks/sg13g2_tech_default.json" = "07930b016cdffe14c2cb82b47fbec193643347607db6d44aa1abfdece056cd2f"
 "libs.tech/klayout/python/sg13g2_pycell_lib/sg13g2_tech_mod.json" = "cfb576915468d94d01dc26b6f3dded18ffa004e8c978777141d3866661e33c8f"
 "libs.tech/klayout/tech/lvs/sg13g2.lvs" = "e01bcb1ec5858e8069bade8f7fd7ec28c1026fc2fd0590e8f611d3398a5bbbd7"
+"libs.tech/magic/ihp-sg13g2.magicrc" = "e6bed4232a25ade95505db29201d7b053ab98e7e2cab5801dd8f60652d5de819"
+"libs.tech/magic/ihp-sg13g2.tech" = "13c82e848a6c78dee1e5bb818c9b19d94a817ae41d864cce1f3bc84b84ce41a7"
+"libs.tech/magic/ihp-sg13g2-extract.tech" = "9f6ffa0c4dfa44b2422d7829b429f524a965709e89c0c3eede0ac52919fd3bda"
+"libs.tech/magic/ihp-sg13g2-cifin.tech" = "03146403869d0efa6ef04507ab7778df70844344714903f915559e79c21eab29"
+"libs.tech/ngspice/osdi/psp103.osdi" = "c3ad6e580aa22ca9c6cf8b49654f2bd0362a40601f0ef25d8e0bed06b4b87b66"
 "libs.tech/ngspice/models/cornerMOSlv.lib" = "03d505847c880d233b341be115a1e5460edf4d8e9b3e8a7df791a52fa4455d67"
 "libs.tech/ngspice/models/sg13g2_moslv_mod.lib" = "124c48af28aee8f4788170b50dbb4d798e7d830c6bb37516f749e16f676fa9db"
+"libs.tech/ngspice/models/sg13g2_moslv_mismatch.lib" = "2d3251e2d42eadb0f8af152a4915fdc60a68bceb95a2d17a52f90cfb34b7e63e"
+"libs.tech/ngspice/models/sg13g2_moslv_mod_mismatch.lib" = "67672ffa1f224294a90270f687d11b804a24dbf268071c5cd98923ab1b3e2f84"
 "libs.tech/ngspice/models/sg13g2_moslv_parm.lib" = "cbf10b8453a18bb70b8ad0d6e40faa0937338e699b5460947a94900db6c92a6e"
 "libs.tech/ngspice/models/sg13g2_moslv_stat.lib" = "7f4cf8df714e327348ba3975a2630e9d7dd7ae1a7a88817df4890e82745f0f52"
 
@@ -162,10 +169,12 @@ gds = "libs.ref/sg13g2_stdcell/gds/sg13g2_stdcell.gds"
 cdl = "libs.ref/sg13g2_stdcell/cdl/sg13g2_stdcell.cdl"
 spice = "libs.ref/sg13g2_stdcell/spice/sg13g2_stdcell.spice"
 verilog = ["libs.ref/sg13g2_stdcell/verilog/sg13g2_udp.v", "libs.ref/sg13g2_stdcell/verilog/sg13g2_stdcell.v"]
+liberty = "libs.ref/sg13g2_stdcell/lib/sg13g2_stdcell_{corner}.lib"
 fillers = [[8, "sg13g2_fill_8"], [4, "sg13g2_fill_4"], [2, "sg13g2_fill_2"], [1, "sg13g2_fill_1"]]
 
 [stdcells.roles]
-latch = { cell = "sg13g2_dlhq_1", pins = { d = "D", gate = "GATE", q = "Q" }, sim_delay_ps = 250 }
+# The latch with a reset is two sites narrower than the one without; its reset is tied off.
+latch = { cell = "sg13g2_dlhrq_1", pins = { d = "D", gate = "GATE", reset_n = "RESET_B", q = "Q" }, sim_delay_ps = 250 }
 dff = { cell = "sg13g2_dfrbpq_1", pins = { d = "D", clk = "CLK", reset_n = "RESET_B", q = "Q" }, sim_delay_ps = 300 }
 icg = { cell = "sg13g2_lgcp_1", pins = { en = "GATE", clk = "CLK", gclk = "GCLK" }, sim_delay_ps = 200 }
 inv = { cell = "sg13g2_inv_1", pins = { a = "A", y = "Y" } }
@@ -180,6 +189,7 @@ or2 = { cell = "sg13g2_or2_1", pins = { a = "A", b = "B", x = "X" } }
 nand2 = { cell = "sg13g2_nand2_1", pins = { a = "A", b = "B", y = "Y" } }
 nand3 = { cell = "sg13g2_nand3_1", pins = { a = "A", b = "B", c = "C", y = "Y" } }
 nand4 = { cell = "sg13g2_nand4_1", pins = { a = "A", b = "B", c = "C", d = "D", y = "Y" } }
+aoi22 = { cell = "sg13g2_a22oi_1", pins = { a1 = "A1", a2 = "A2", b1 = "B1", b2 = "B2", y = "Y" } }
 nor2 = { cell = "sg13g2_nor2_1", pins = { a = "A", b = "B", y = "Y" } }
 nor3 = { cell = "sg13g2_nor3_1", pins = { a = "A", b = "B", c = "C", y = "Y" } }
 nor4 = { cell = "sg13g2_nor4_1", pins = { a = "A", b = "B", c = "C", d = "D", y = "Y" } }
@@ -193,6 +203,7 @@ name = "slow"
 vdd = 1.08
 temp_c = 125.0
 mos_section = "mos_ss"
+mismatch_section = "mos_ss_mismatch"
 stdcell_liberty = "slow_1p08V_125C"
 
 [[corners]]
@@ -200,6 +211,7 @@ name = "typ"
 vdd = 1.20
 temp_c = 25.0
 mos_section = "mos_tt"
+mismatch_section = "mos_tt_mismatch"
 stdcell_liberty = "typ_1p20V_25C"
 
 [[corners]]
@@ -207,6 +219,7 @@ name = "fast"
 vdd = 1.32
 temp_c = -55.0
 mos_section = "mos_ff"
+mismatch_section = "mos_ff_mismatch"
 stdcell_liberty = "fast_1p32V_m40C"
 
 [[corners]]
@@ -214,6 +227,7 @@ name = "sf"
 vdd = 1.20
 temp_c = 25.0
 mos_section = "mos_sf"
+mismatch_section = "mos_sf_mismatch"
 stdcell_liberty = "typ_1p20V_25C"
 
 [[corners]]
@@ -221,13 +235,40 @@ name = "fs"
 vdd = 1.20
 temp_c = 25.0
 mos_section = "mos_fs"
+mismatch_section = "mos_fs_mismatch"
 stdcell_liberty = "typ_1p20V_25C"
 
 [models]
 mos_lib = "libs.tech/ngspice/models/cornerMOSlv.lib"
 osdi_dir = "libs.tech/ngspice/osdi"
 osdi = ["psp103.osdi", "psp103_nqs.osdi", "r3_cmc.osdi", "mosvar.osdi"]
-mismatch_section = "mos_tt_mismatch"
+
+# Post-layout netlists come from magic: devices with their drawn sizes and source/drain
+# geometry, node-to-substrate and node-to-node capacitance of every net. The reference
+# memories of the PDK are extracted the same way, so comparisons use one method.
+[extract]
+tool = "magic"
+rcfile = "libs.tech/magic/ihp-sg13g2.magicrc"
+parasitics = "device geometry, node and coupling capacitance; no wire resistance"
+pull_up_model = "sg13_lv_pmos"
+
+# The charge tolerance is far below the simulator's default of 1e-14 C: with the default,
+# time-step control is inactive on nodes of a few femtofarads and gate delays come out
+# about 20 % long (measured on an extracted inverter chain against a tight-tolerance run).
+[simulation]
+tool = "ngspice"
+reltol = 1e-3
+abstol = 1e-12
+vntol = 1e-6
+chgtol = 1e-17
+method = "trap"
+step_ps = 10.0
+max_step_ps = 200.0
+input_slew_ps = 50.0
+output_load_ff = 5.0
+level_margin = 0.1
+regfile_period_ps = 16000.0
+mismatch_samples = 2
 
 [checks]
 drc_main = "libs.tech/klayout/tech/drc/ihp-sg13g2.drc"

@@ -16,6 +16,14 @@ name = "rustsram"
 path = "src/main.rs"
 
 [dependencies]
+rustsram-spec.workspace = true
+rustsram-tech.workspace = true
+rustsram-cells.workspace = true
+rustsram-gen.workspace = true
+rustsram-views.workspace = true
+rustsram-verify.workspace = true
+rustsram-char.workspace = true
+rusteda-workspace.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true

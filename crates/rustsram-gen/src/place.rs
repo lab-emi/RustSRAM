@@ -45,12 +45,12 @@ pub struct Floorplan {
 impl Floorplan {
     /// Orientation of a row.
     pub fn row_orient(row: u32) -> Orient {
-        if row % 2 == 0 { Orient::N } else { Orient::FS }
+        if row.is_multiple_of(2) { Orient::N } else { Orient::FS }
     }
 
     /// Whether the rail at the bottom of `row` (0..=rows) is the ground rail.
     pub fn rail_is_ground(row: u32) -> bool {
-        row % 2 == 0
+        row.is_multiple_of(2)
     }
 }
 
@@ -84,9 +84,9 @@ impl Widths<'_> {
     }
 }
 
-/// Assigns each strip cell a row near its preferred one such that no row holds more than
+/// Assigns each cell a row near its preferred one such that no row holds more than
 /// `capacity` sites. Returns the rows, or `None` when a cell would move too far.
-fn pack_strip(cells: &[(u32, u32)], rows: u32, capacity: u32) -> Option<Vec<u32>> {
+fn pack_rows(cells: &[(u32, u32)], rows: u32, capacity: u32) -> Option<Vec<u32>> {
     let mut used = vec![0u32; rows as usize];
     let mut out = Vec::with_capacity(cells.len());
     for &(preferred, width) in cells {
@@ -110,53 +110,31 @@ fn pack_strip(cells: &[(u32, u32)], rows: u32, capacity: u32) -> Option<Vec<u32>
 }
 
 /// Places the cells below the array: `cells` are `(first site of the cell's own column,
-/// width)` in column order. Each cell goes to the row where it lands closest to its column
-/// (rows fill left to right); returns `(row, site)` per cell, or `None` if a cell would end
-/// beyond `width`.
+/// width)` in column order. Rows fill evenly from the left, each cell going to the row
+/// with the most room, so the rows end up dense; then every cell moves right towards its
+/// own column as far as the cells after it allow. Returns `(row, site)` per cell, or
+/// `None` if a cell would end beyond `width`.
 fn pack_bottom(cells: &[(u32, u32)], width: u32, rows: u32) -> Option<Vec<(u32, u32)>> {
     let mut frontier = vec![0u32; rows as usize];
+    let mut by_row: Vec<Vec<usize>> = vec![Vec::new(); rows as usize];
     let mut out = Vec::with_capacity(cells.len());
-    for &(start, w) in cells {
-        let mut best: Option<(u32, u32, u32)> = None; // (displacement, row, site)
-        for (row, &f) in frontier.iter().enumerate() {
-            let at = f.max(start);
-            if at + w <= width && best.is_none_or(|b| at - start < b.0) {
-                best = Some((at - start, row as u32, at));
-            }
+    for (i, &(_, w)) in cells.iter().enumerate() {
+        let (row, &at) = frontier.iter().enumerate().min_by_key(|(row, f)| (**f, *row))?;
+        if at + w > width {
+            return None;
         }
-        // A cell that fits nowhere to the right of its column may still fit to the left.
-        if best.is_none() {
-            for (row, &f) in frontier.iter().enumerate() {
-                if f + w <= width && best.is_none_or(|b| start - f < b.0) {
-                    best = Some((start.saturating_sub(f), row as u32, f));
-                }
-            }
-        }
-        let (_, row, at) = best?;
-        frontier[row as usize] = at + w;
-        out.push((row, at));
+        frontier[row] = at + w;
+        by_row[row].push(i);
+        out.push((row as u32, at));
     }
-    Some(out)
-}
-
-/// Packs cells of the given widths into shelves of `width` sites, in order. Returns the
-/// shelf of each cell, or `None` if more than `shelves` are needed.
-fn pack_shelves(widths: &[u32], width: u32, shelves: u32) -> Option<Vec<u32>> {
-    let mut out = Vec::with_capacity(widths.len());
-    let (mut shelf, mut used) = (0u32, 0u32);
-    for &w in widths {
-        if w > width {
-            return None;
+    for list in &by_row {
+        let mut limit = width;
+        for &i in list.iter().rev() {
+            let (start, w) = cells[i];
+            let at = out[i].1.max(start).min(limit - w);
+            out[i].1 = at;
+            limit = at;
         }
-        if used + w > width {
-            shelf += 1;
-            used = 0;
-        }
-        if shelf >= shelves {
-            return None;
-        }
-        used += w;
-        out.push(shelf);
     }
     Some(out)
 }
@@ -196,10 +174,26 @@ pub fn place(rf: &mut Regfile, tech: &Tech, cells: &LeafLibrary) -> Result<Floor
     };
 
     // ---- column widths of the array ---------------------------------------------------------
-    let mut periphery_w = 0;
-    for list in periphery.values() {
-        periphery_w = periphery_w.max(sum(list, design)?);
+    // The periphery is as wide as its average row plus what it takes to keep every cell
+    // within a few rows of the one it serves.
+    let mut periphery_items: Vec<(usize, u32, u32)> = Vec::new(); // (instance, preferred row, width)
+    for (row, list) in &periphery {
+        for &i in list {
+            periphery_items.push((i, *row, sum(&[i], design)?));
+        }
     }
+    let periphery_total: u32 = periphery_items.iter().map(|c| c.2).sum();
+    let mut periphery_w = periphery_items.iter().map(|c| c.2).max().unwrap_or(0).max(periphery_total.div_ceil(rows.max(1)));
+    let wanted: Vec<(u32, u32)> = periphery_items.iter().map(|c| (c.1, c.2)).collect();
+    let periphery_rows = loop {
+        if let Some(a) = pack_rows(&wanted, rows, periphery_w) {
+            break a;
+        }
+        periphery_w += 1;
+        if periphery_w > periphery_total {
+            return Err(GenError::Place("the row periphery cannot be packed".into()));
+        }
+    };
     let mut bit_w: BTreeMap<u32, u32> = BTreeMap::new();
     for ((bit, _), list) in &bits {
         let w = sum(list, design)?;
@@ -226,7 +220,7 @@ pub fn place(rf: &mut Regfile, tech: &Tech, cells: &LeafLibrary) -> Result<Floor
         let total: u32 = items.iter().map(|c| c.1).sum();
         let mut capacity = widest.max(total.div_ceil(rows));
         let assignment = loop {
-            if let Some(a) = pack_strip(&items, rows, capacity) {
+            if let Some(a) = pack_rows(&items, rows, capacity) {
                 break a;
             }
             capacity += 1;
@@ -268,39 +262,23 @@ pub fn place(rf: &mut Regfile, tech: &Tech, cells: &LeafLibrary) -> Result<Floor
         }
     }
 
-    // ---- bottom periphery: how many rows, and how wide the corner must be -------------------
-    let mut bottom_cells: Vec<(usize, u32, u32)> = Vec::new(); // (instance, zone start, width)
+    // ---- the rows below the array -------------------------------------------------------------
+    // Control logic and the registers and drivers of the bits share these rows over the full
+    // width. Control cells want to sit at the left, the cells of a bit under its column.
+    let sites = periphery_w + array_w;
+    let mut bottom_cells: Vec<(usize, u32, u32)> = Vec::new(); // (instance, wanted first site, width)
+    for &i in &corner {
+        bottom_cells.push((i, 0, sum(&[i], design)?));
+    }
     for (bit, list) in &column {
         let start = bit_zone.get(bit).map(|z| z.0).ok_or_else(|| GenError::Internal(format!("no storage column for bit {bit}")))?;
         for &i in list {
-            bottom_cells.push((i, start, sum(&[i], design)?));
+            bottom_cells.push((i, periphery_w + start, sum(&[i], design)?));
         }
     }
     let bottom_items: Vec<(u32, u32)> = bottom_cells.iter().map(|c| (c.1, c.2)).collect();
-    let mut corner_widths = Vec::with_capacity(corner.len());
-    for &i in &corner {
-        corner_widths.push(sum(&[i], design)?);
-    }
-    let corner_total: u32 = corner_widths.iter().sum();
-    let mut best: Option<(u64, u32, u32)> = None; // (area in site-rows, bottom rows, periphery width)
-    for bottom in 1..=MAX_BOTTOM_ROWS {
-        if pack_bottom(&bottom_items, array_w, bottom).is_none() {
-            continue;
-        }
-        let mut w = periphery_w.max(corner_total.div_ceil(bottom)).max(*corner_widths.iter().max().unwrap_or(&0));
-        while pack_shelves(&corner_widths, w, bottom).is_none() {
-            w += 1;
-        }
-        let area = (w + array_w) as u64 * (rows + bottom) as u64;
-        if best.is_none_or(|b| area < b.0) {
-            best = Some((area, bottom, w));
-        }
-        if corner_total.div_ceil(bottom) <= periphery_w {
-            break; // more rows cannot narrow the corner any further
-        }
-    }
-    let Some((_, bottom_rows, periphery_w)) = best else {
-        return Err(GenError::Place(format!("the registers and drivers below the array do not fit in {MAX_BOTTOM_ROWS} rows")));
+    let Some(bottom_rows) = (1..=MAX_BOTTOM_ROWS).find(|r| pack_bottom(&bottom_items, sites, *r).is_some()) else {
+        return Err(GenError::Place(format!("the logic below the array does not fit in {MAX_BOTTOM_ROWS} rows")));
     };
 
     // ---- x of every plan column -------------------------------------------------------------
@@ -319,7 +297,6 @@ pub fn place(rf: &mut Regfile, tech: &Tech, cells: &LeafLibrary) -> Result<Floor
         }
         columns.push((col, periphery_w + x, w));
     }
-    let sites = periphery_w + array_w;
     let total_rows = bottom_rows + rows;
 
     // ---- positions --------------------------------------------------------------------------
@@ -335,33 +312,31 @@ pub fn place(rf: &mut Regfile, tech: &Tech, cells: &LeafLibrary) -> Result<Floor
         });
         occupied[row as usize].push((site_x, w));
     };
-    // The bottom periphery fills from the top row down, so registers sit next to the array.
-    let shelf_row = |shelf: u32| bottom_rows - 1 - shelf;
-    let shelves = pack_shelves(&corner_widths, periphery_w, bottom_rows).expect("checked above");
-    let mut cursor: BTreeMap<u32, u32> = BTreeMap::new();
-    for ((&i, &w), shelf) in corner.iter().zip(&corner_widths).zip(shelves) {
-        let c = cursor.entry(shelf).or_insert(0);
-        put(design, i, shelf_row(shelf), *c, w);
-        *c += w;
-    }
-    let packed = pack_bottom(&bottom_items, array_w, bottom_rows).expect("checked above");
+    // The rows below the array fill from the top down, so registers sit next to the array.
+    let packed = pack_bottom(&bottom_items, sites, bottom_rows).expect("checked above");
     for (&(i, _, w), (shelf, x)) in bottom_cells.iter().zip(packed) {
-        put(design, i, shelf_row(shelf), periphery_w + x, w);
+        put(design, i, bottom_rows - 1 - shelf, x, w);
     }
     let bit_zones: Vec<(u32, u32)> = bit_zone.values().map(|&(x, w)| (periphery_w + x, w)).collect();
-    for (row, list) in &periphery {
-        // Pack against the array: the gates that drive the row sit next to it.
-        let total = sum(list, design)?;
-        let mut c = periphery_w - total;
-        for &i in list {
-            let w = sum(&[i], design)?;
-            put(design, i, bottom_rows + row, c, w);
-            c += w;
-        }
+    // Pack the periphery against the array: the gates that drive a row sit next to it.
+    let mut used = vec![0u32; rows as usize];
+    for (&(_, _, w), &row) in periphery_items.iter().zip(&periphery_rows) {
+        used[row as usize] += w;
+    }
+    let mut cursor: Vec<u32> = used.iter().map(|u| periphery_w - u).collect();
+    for (&(i, _, w), &row) in periphery_items.iter().zip(&periphery_rows) {
+        put(design, i, bottom_rows + row, cursor[row as usize], w);
+        cursor[row as usize] += w;
     }
     for ((bit, row), list) in &bits {
+        // Read gates come last in a bit; they belong next to the strip that collects them.
+        let mirrored = rf.right_of_strip.get(*bit as usize).copied().unwrap_or(false);
+        let mut order: Vec<usize> = list.clone();
+        if mirrored {
+            order.reverse();
+        }
         let mut c = bit_x[bit];
-        for &i in list {
+        for i in order {
             let w = sum(&[i], design)?;
             put(design, i, bottom_rows + row, c, w);
             c += w;
@@ -438,28 +413,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shelves_keep_order_and_respect_width() {
-        assert_eq!(pack_shelves(&[3, 3, 3, 2], 6, 2), Some(vec![0, 0, 1, 1]));
-        assert_eq!(pack_shelves(&[3, 3, 3, 2, 2], 6, 2), None);
-        assert_eq!(pack_shelves(&[7], 6, 4), None);
-    }
-
-    #[test]
     fn bottom_cells_stay_near_their_columns() {
         // Two columns of 10 sites, each with a cell of 12 and one of 4. One row of 20 sites
-        // is too short. With two rows the second wide cell cannot start under its own column
-        // (it would end at site 22), so it moves left, behind the narrow cell of column 0.
+        // is too short. With two rows the second wide cell follows the narrow cell of
+        // column 0 and then moves right as far as the row allows: it cannot start under its
+        // own column, where it would end at site 22.
         let cells = [(0, 12), (0, 4), (10, 12), (10, 4)];
         assert!(pack_bottom(&cells, 20, 1).is_none());
         let at = pack_bottom(&cells, 20, 2).unwrap();
-        assert_eq!(at, vec![(0, 0), (1, 0), (1, 4), (0, 12)]);
+        assert_eq!(at, vec![(0, 0), (1, 0), (1, 8), (0, 12)]);
+        // Room to spare: every cell sits under its own column.
+        let at = pack_bottom(&[(0, 4), (10, 4), (20, 4)], 30, 1).unwrap();
+        assert_eq!(at, vec![(0, 0), (0, 10), (0, 20)]);
     }
 
     #[test]
     fn strip_cells_move_to_the_nearest_free_row() {
         // Three cells of 6 sites all prefer row 1; one fits per row.
-        let rows = pack_strip(&[(1, 6), (1, 6), (1, 6)], 4, 6).unwrap();
+        let rows = pack_rows(&[(1, 6), (1, 6), (1, 6)], 4, 6).unwrap();
         assert_eq!(rows, vec![1, 2, 0]);
-        assert!(pack_strip(&[(0, 6); 9], 2, 6).is_none());
+        assert!(pack_rows(&[(0, 6); 9], 2, 6).is_none());
     }
 }

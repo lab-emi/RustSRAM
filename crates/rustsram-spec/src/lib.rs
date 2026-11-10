@@ -250,10 +250,10 @@ impl MemorySpec {
         if !self.column_mux.is_power_of_two() || self.column_mux > 16 {
             return err("column_mux", "1, 2, 4, 8 or 16".into());
         }
-        if self.words % self.column_mux != 0 {
+        if !self.words.is_multiple_of(self.column_mux) {
             return err("column_mux", format!("must divide the {} words", self.words));
         }
-        if self.write_mask == WriteMask::Byte && self.width % 8 != 0 {
+        if self.write_mask == WriteMask::Byte && !self.width.is_multiple_of(8) {
             return err("write_mask", "byte mask needs a width that is a multiple of 8".into());
         }
         let bits = self.words as u64 * self.width as u64;

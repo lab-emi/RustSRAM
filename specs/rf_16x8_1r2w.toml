@@ -1,0 +1,6 @@
+name = "rf_16x8_1r2w"
+product = "regfile"
+pdk = "ihp-sg13g2"
+words = 16
+width = 8
+ports = "1r2w"

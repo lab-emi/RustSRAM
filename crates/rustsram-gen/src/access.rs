@@ -8,6 +8,9 @@
 //! and keeps the minimum spacing to every other shape of the layer, the rest of its own pin
 //! included (a narrow notch is a violation like any other gap).
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use rustsram_cells::LeafLibrary;
 use rustsram_tech::{Dbu, Orient, Rect, Tech, Trans, geom};
 
@@ -23,8 +26,28 @@ pub struct Access {
     pub iy: u32,
     /// Landing to draw on the pin layer, if the pin metal does not contain one.
     pub patch: Option<Rect>,
+    /// Offset of the cut from the node, where only a shifted cut lands on the pin. The
+    /// layer above gets a landing over the shifted cut.
+    pub dx: Dbu,
+    /// Offset along the track of the layer above.
+    pub dy: Dbu,
     /// Cost added to a route that ends here.
     pub cost: f32,
+}
+
+/// Width and length of the pad that gives a single node of routing layer `index` its
+/// minimum area. The pad is as long as two nets with one free node between them allow,
+/// and so as narrow as possible: that leaves the most room beside it for the landing of a
+/// shifted cut on the next track.
+pub(crate) fn pad_size(tech: &Tech, index: usize) -> (Dbu, Dbu) {
+    let layer = &tech.routing[index];
+    let step = 2 * tech.manufacturing_grid.max(1);
+    let pitch_along = if layer.dir == rustsram_tech::Dir::Vertical { tech.grid.pitch_y } else { tech.grid.pitch_x };
+    let longest = ((2 * pitch_along - layer.space) / step * step).max(step);
+    let up = |v: Dbu| (v + step - 1) / step * step;
+    let width = up((layer.min_area + longest - 1) / longest).max(layer.width);
+    let length = up((layer.min_area + width - 1) / width);
+    (width, length)
 }
 
 /// The placement of an instance as a transformation of its cell.
@@ -64,6 +87,19 @@ pub struct PinLayerIndex {
     endcap: Dbu,
     space: Dbu,
     width: Dbu,
+    /// Largest offsets of a cut from its track, towards rising and falling x, that leave
+    /// the spacing of the layer above to a pad on the next track and to a landing shifted
+    /// the other way there.
+    max_shift: (Dbu, Dbu),
+    /// Largest offset of a cut along its track for which the landing above stays within
+    /// the reach of a pad, so that the spacing to the next net on the track is kept.
+    max_slide: Dbu,
+    /// Manufacturing grid.
+    step: Dbu,
+    /// The allowed offsets of a cut from its node, nearest first.
+    shifts: Vec<(Dbu, Dbu)>,
+    /// Pin metal relative to a node, and the nearest offset at which it contains a landing.
+    shift_cache: RefCell<HashMap<Vec<Rect>, Option<(Dbu, Dbu)>>>,
 }
 
 /// Rectangles of the pin layer above which the index refuses to build (64 bytes each with
@@ -94,7 +130,32 @@ impl PinLayerIndex {
             endcap: via.endcap_below,
             space: layer.space,
             width: layer.width,
+            max_shift: (0, 0),
+            max_slide: 0,
+            step: tech.manufacturing_grid.max(1),
+            shifts: Vec::new(),
+            shift_cache: RefCell::new(HashMap::new()),
         };
+        // The landing over a shifted cut reaches (half cut + enclosure + shift) from its
+        // track. Against a pad on the next track it has the room the pad leaves; two
+        // landings shifted towards each other share the room between two bare landings.
+        // The share is not even: the pins of the supported libraries that need a shift
+        // need it towards rising x.
+        if let Some(above) = tech.routing.get(1) {
+            let (pad_width, pad_length) = pad_size(tech, 1);
+            let grid = index.step;
+            let landing = via.size / 2 + via.enc_above;
+            let room = tech.grid.pitch_x - above.space;
+            let beside_pad = room - pad_width / 2 - landing;
+            let shared = room - 2 * landing;
+            let down = (shared * 3 / 7 / grid * grid).clamp(0, beside_pad.max(0));
+            let up = ((shared - down) / grid * grid).clamp(0, beside_pad.max(0));
+            index.max_shift = (up, down);
+            // Along the track the landing stays within the reach of a pad.
+            let reach = pad_length / 2 - via.size / 2 - via.endcap_above;
+            index.max_slide = (reach / grid).max(0) * grid;
+        }
+        index.shifts = index.shift_list();
         if via.size % 2 != 0 {
             return Err(GenError::Tech(format!("{}: odd cut size cannot be centred on a track", via.name)));
         }
@@ -217,13 +278,49 @@ impl PinLayerIndex {
                 let (cx, cy) = (self.off_x + ix * self.pitch_x, self.off_y + iy * self.pitch_y);
                 let landings = [Rect::centered(cx, cy, long, short), Rect::centered(cx, cy, short, long)];
                 if landings.iter().any(|l| Self::covered(*l, &own)) {
-                    out.push(Access { ix: ix as u32, iy: iy as u32, patch: None, cost: 0.0 });
+                    out.push(Access { ix: ix as u32, iy: iy as u32, patch: None, dx: 0, dy: 0, cost: 0.0 });
                 } else if let Some(patch) = landings.iter().find(|l| self.patch_fits(l, &own, inst, pin)) {
-                    out.push(Access { ix: ix as u32, iy: iy as u32, patch: Some(*patch), cost: 0.5 });
+                    out.push(Access { ix: ix as u32, iy: iy as u32, patch: Some(*patch), dx: 0, dy: 0, cost: 0.5 });
+                } else {
+                    // A cut shifted off the track, by as little as possible, that the pin
+                    // metal contains.
+                    // The answer depends only on the pin metal as seen from the node, which
+                    // repeats for every instance of the cell in the same orientation.
+                    let key: Vec<Rect> = own.iter().map(|r| Rect::new(r.x0 - cx, r.y0 - cy, r.x1 - cx, r.y1 - cy)).collect();
+                    let cached = self.shift_cache.borrow().get(&key).copied();
+                    let shift = match cached {
+                        Some(shift) => shift,
+                        None => {
+                            let shift = self.shifts.iter().copied().find(|&(dx, dy)| {
+                                [Rect::centered(dx, dy, long, short), Rect::centered(dx, dy, short, long)].iter().any(|l| Self::covered(*l, &key))
+                            });
+                            self.shift_cache.borrow_mut().insert(key, shift);
+                            shift
+                        }
+                    };
+                    if let Some((dx, dy)) = shift {
+                        out.push(Access { ix: ix as u32, iy: iy as u32, patch: None, dx, dy, cost: 0.25 });
+                    }
                 }
             }
         }
         out
+    }
+
+    /// Offsets of a cut from its node that the layer above allows, nearest first, without
+    /// the centred position.
+    fn shift_list(&self) -> Vec<(Dbu, Dbu)> {
+        let (up, down, ny) = (self.max_shift.0 / self.step, self.max_shift.1 / self.step, self.max_slide / self.step);
+        let mut all: Vec<(Dbu, Dbu)> = Vec::with_capacity(((up + down + 1) * (2 * ny + 1)) as usize);
+        for i in -down..=up {
+            for j in -ny..=ny {
+                if (i, j) != (0, 0) {
+                    all.push((i * self.step, j * self.step));
+                }
+            }
+        }
+        all.sort_by_key(|&(dx, dy)| (dx.abs() + dy.abs(), dx, dy));
+        all
     }
 
     /// Pin-layer rectangles of the given pin of an instance.

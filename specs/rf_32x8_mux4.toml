@@ -1,0 +1,7 @@
+name = "rf_32x8_mux4"
+product = "regfile"
+pdk = "ihp-sg13g2"
+words = 32
+width = 8
+ports = "1r1w"
+column_mux = 4

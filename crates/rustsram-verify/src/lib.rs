@@ -8,9 +8,17 @@
 //! * [`deck`]: the PDK's DRC and LVS decks.
 //! * [`controls`]: layouts with one injected defect.
 //! * [`gates`]: the physical acceptance gates as manifest records.
+//! * [`extract`]: transistor-level netlists with parasitics from the layout.
+//! * [`raw`]: waveforms of a circuit simulation.
+//! * [`circuit`]: post-layout circuit simulation against the behavioural model.
+//! * [`area`]: the area of a macro against the same memory synthesised from RTL.
 
+pub mod area;
+pub mod circuit;
 pub mod controls;
 pub mod deck;
+pub mod extract;
 pub mod gates;
 pub mod logic;
+pub mod raw;
 pub mod tools;

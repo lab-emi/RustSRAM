@@ -1,0 +1,6 @@
+name = "rf_32x32_2r1w"
+product = "regfile"
+pdk = "ihp-sg13g2"
+words = 32
+width = 32
+ports = "2r1w"

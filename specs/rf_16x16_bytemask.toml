@@ -1,0 +1,7 @@
+name = "rf_16x16_bytemask"
+product = "regfile"
+pdk = "ihp-sg13g2"
+words = 16
+width = 16
+ports = "1r1w"
+write_mask = "byte"

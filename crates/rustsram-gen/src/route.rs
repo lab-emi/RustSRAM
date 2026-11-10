@@ -40,7 +40,7 @@ pub struct RouteOptions {
 
 impl Default for RouteOptions {
     fn default() -> Self {
-        Self { layers: 3, via_cost: 3.0, max_iterations: 80, max_nodes: 32_000_000, max_expansions: 20_000_000_000 }
+        Self { layers: 3, via_cost: 3.0, max_iterations: 240, max_nodes: 32_000_000, max_expansions: 20_000_000_000 }
     }
 }
 
@@ -132,6 +132,8 @@ pub struct RouteStats {
     pub nodes: usize,
     /// Cuts between routing layers.
     pub vias: usize,
+    /// Routing layers above the pin layer that were available.
+    pub layers: u32,
 }
 
 #[derive(PartialEq)]
@@ -161,6 +163,10 @@ const PIN_PENALTY: f32 = 2.0;
 /// Present-congestion factor of the first pass and its growth per round.
 const PRESENT_START: f32 = 0.6;
 const PRESENT_GROWTH: f32 = 1.5;
+/// Beyond this a shared node is as good as forbidden; larger factors only lose precision.
+const PRESENT_MAX: f32 = 1.0e4;
+/// Tracks added to the search window of a net each time it is routed again.
+const WIDEN_STEP: u32 = 2;
 /// History added to a node for every round it is in conflict.
 const HISTORY_STEP: f32 = 0.4;
 /// Search windows: tracks added around the two ends, tried in order before the whole grid.
@@ -385,7 +391,9 @@ impl Router {
         out
     }
 
-    fn route_net(&mut self, task: &NetTask, present: f32) -> Result<NetRoute, GenError> {
+    /// `widen` enlarges the first search window: a net that keeps losing its tracks may
+    /// have to leave the neighbourhood of its pins.
+    fn route_net(&mut self, task: &NetTask, present: f32, widen: u32) -> Result<NetRoute, GenError> {
         self.marker += 1;
         let (nx, ny) = (self.grid.nx, self.grid.ny);
         let mut tree: Vec<u32> = Vec::new();
@@ -432,7 +440,10 @@ impl Router {
             let mut path = None;
             for attempt in 0..=WINDOWS.len() {
                 let window: Window = match WINDOWS.get(attempt) {
-                    Some(&m) => (bx0.saturating_sub(m).max(1), by0.saturating_sub(m).max(1), (bx1 + m).min(nx - 2), (by1 + m).min(ny - 2)),
+                    Some(&m) => {
+                        let m = m + widen;
+                        (bx0.saturating_sub(m).max(1), by0.saturating_sub(m).max(1), (bx1 + m).min(nx - 2), (by1 + m).min(ny - 2))
+                    }
                     None => (1, 1, nx - 2, ny - 2),
                 };
                 let mut sources: Vec<(u32, f32)> = Vec::new();
@@ -555,12 +566,15 @@ impl Router {
         let mut routes: Vec<NetRoute> = vec![NetRoute::default(); tasks.len()];
         let mut present = PRESENT_START;
         for &i in &order {
-            routes[i] = self.route_net(&tasks[i], present)?;
+            routes[i] = self.route_net(&tasks[i], present, 0)?;
             let r = std::mem::take(&mut routes[i]);
             self.occupy(&r, true);
             routes[i] = r;
         }
+        let mut reroutes = vec![0u32; tasks.len()];
         let mut iterations = 0;
+        // For studying convergence: the number of nets in conflict after every round.
+        let trace = std::env::var_os("RUSTSRAM_ROUTE_TRACE").is_some();
         loop {
             let mut bad = Vec::new();
             for &i in &order {
@@ -573,20 +587,65 @@ impl Router {
             if bad.is_empty() {
                 break;
             }
-            if iterations == self.opts.max_iterations {
-                let names: Vec<&str> = bad.iter().take(8).map(|&i| tasks[i].name.as_str()).collect();
+            if trace {
+                eprintln!("route: round {iterations}: {} of {} nets in conflict", bad.len(), tasks.len());
+            }
+            // A quarter of all nets still fighting after 30 rounds: the grid is too small
+            // for the demand, and further rounds only cost time.
+            let hopeless = iterations >= 30 && bad.len() * 4 > tasks.len();
+            if iterations == self.opts.max_iterations || hopeless {
+                // Name the first few nets with the nodes they fight over and their rivals.
+                let name_of: std::collections::BTreeMap<u32, &str> = tasks.iter().map(|t| (t.net, t.name.as_str())).collect();
+                let mut holders: std::collections::BTreeMap<u32, Vec<u32>> = std::collections::BTreeMap::new();
+                for r in &routes {
+                    for &n in &r.nodes {
+                        holders.entry(n).or_default().push(r.net);
+                    }
+                }
+                let mut detail = Vec::new();
+                for &i in bad.iter().take(6) {
+                    let r = &routes[i];
+                    let mut clashes = Vec::new();
+                    for &n in &r.nodes {
+                        let mut rivals: Vec<u32> = Vec::new();
+                        for m in std::iter::once(n).chain(self.grid.along(n).into_iter().flatten()) {
+                            rivals.extend(holders.get(&m).into_iter().flatten().filter(|&&o| o != r.net));
+                        }
+                        rivals.sort_unstable();
+                        rivals.dedup();
+                        if !rivals.is_empty() && clashes.len() < 3 {
+                            let (l, ix, iy) = self.grid.split(n);
+                            let names: Vec<&str> = rivals.iter().map(|o| name_of.get(o).copied().unwrap_or("?")).collect();
+                            clashes.push(format!("layer {l} track ({ix},{iy}) with {}", names.join("/")));
+                        }
+                    }
+                    detail.push(format!("{}: {}", tasks[i].name, clashes.join("; ")));
+                }
+                // For debugging a failed run: every route, one net per line.
+                if let Some(path) = std::env::var_os("RUSTSRAM_ROUTE_DUMP") {
+                    let mut text = String::new();
+                    for (task, r) in tasks.iter().zip(&routes) {
+                        let nodes: Vec<String> = r.nodes.iter().map(|&n| {
+                            let (l, ix, iy) = self.grid.split(n);
+                            format!("{l}:{ix}:{iy}")
+                        }).collect();
+                        text.push_str(&format!("{} {} {}\n", task.name, if bad.contains(&tasks.iter().position(|t| t.net == task.net).unwrap_or(usize::MAX)) { "BAD" } else { "ok" }, nodes.join(" ")));
+                    }
+                    let _ = std::fs::write(path, text);
+                }
                 return Err(GenError::Route(format!(
-                    "{} nets still share tracks after {iterations} rounds of negotiation (first: {})",
+                    "{} nets still share tracks after {iterations} rounds of negotiation. {}",
                     bad.len(),
-                    names.join(", ")
+                    detail.join(" | ")
                 )));
             }
             iterations += 1;
-            present *= PRESENT_GROWTH;
+            present = (present * PRESENT_GROWTH).min(PRESENT_MAX);
             for &i in &bad {
                 let old = std::mem::take(&mut routes[i]);
                 self.occupy(&old, false);
-                let new = self.route_net(&tasks[i], present)?;
+                reroutes[i] += 1;
+                let new = self.route_net(&tasks[i], present, WIDEN_STEP * reroutes[i])?;
                 self.occupy(&new, true);
                 routes[i] = new;
             }
@@ -597,6 +656,7 @@ impl Router {
             expansions: self.expansions,
             nodes: routes.iter().map(|r| r.nodes.len()).sum(),
             vias: routes.iter().map(|r| r.vias.len()).sum(),
+            layers: self.opts.layers.min(self.grid.vertical.len() as u32),
         };
         Ok((routes, stats))
     }
@@ -607,7 +667,7 @@ mod tests {
     use super::*;
 
     fn pin(name: &str, ix: u32, iy: u32) -> Terminal {
-        Terminal { name: name.into(), candidates: vec![Access { ix, iy, patch: None, cost: 0.0 }] }
+        Terminal { name: name.into(), candidates: vec![Access { ix, iy, patch: None, dx: 0, dy: 0, cost: 0.0 }] }
     }
 
     fn grid() -> RouteGrid {
