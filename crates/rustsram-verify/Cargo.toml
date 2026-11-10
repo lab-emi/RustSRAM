@@ -1,0 +1,22 @@
+[package]
+name = "rustsram-verify"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rustsram-spec.workspace = true
+rustsram-tech.workspace = true
+rustsram-cells.workspace = true
+rustsram-gen.workspace = true
+rustsram-views.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

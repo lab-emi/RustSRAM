@@ -1,0 +1,241 @@
+# SPDX-License-Identifier: Apache-2.0
+# RustSRAM technology description: IHP SG13G2, bound to IHP-Open-PDK v0.3.0.
+# Lengths are database units (1 nm). Rule values are those of the PDK's KLayout decks
+# (libs.tech/klayout/tech/drc/rule_decks/sg13g2_tech_default.json) and tech LEF.
+
+name = "ihp-sg13g2"
+dbu_per_um = 1000
+manufacturing_grid = 5
+boundary_layer = [189, 4]
+
+[pdk]
+source = "https://github.com/IHP-GmbH/IHP-Open-PDK"
+version = "v0.3.0"
+revision = "5cccb161f7492697cfa52eb14dc03beb00bdca9e"
+
+[pdk.files]
+"libs.ref/sg13g2_stdcell/lef/sg13g2_stdcell.lef" = "c9bbc02d0c2cba3b15cd89a208750d25de882f02a2927ae78ba6422109fb01d0"
+"libs.ref/sg13g2_stdcell/lef/sg13g2_tech.lef" = "a12fecdead5721dc3bd14fb75bd0915c61afba064e38af8c7b69d59d9da05080"
+"libs.ref/sg13g2_stdcell/gds/sg13g2_stdcell.gds" = "6ee92931ad70eeb8f79ca89fe0d4f38892d9e7e14d1a1b21bfb7118e55bf232f"
+"libs.ref/sg13g2_stdcell/cdl/sg13g2_stdcell.cdl" = "6f629dc6b0d21df83fba7deb462a11217dd4b0737e99cd18a0a05ab876667c9a"
+"libs.ref/sg13g2_stdcell/spice/sg13g2_stdcell.spice" = "e9d9d5f58f118326588323dbb7a0c669ddfc19af700d838d0772e0e31f0841ac"
+"libs.ref/sg13g2_stdcell/verilog/sg13g2_stdcell.v" = "9c91c5311e0b10525b2e02bfd30910927d821c0928aff45cb7f34f3a6a3280f8"
+"libs.ref/sg13g2_stdcell/verilog/sg13g2_udp.v" = "5491a3edf7468792b5222e7abe057e0583a407c01b2086d4fd44a55b6cf88055"
+"libs.tech/klayout/tech/drc/ihp-sg13g2.drc" = "0620b737538af7c86dfb7c6ca0ba3a38f8410b0d51412978ca977ea3df3fb693"
+"libs.tech/klayout/tech/drc/rule_decks/density.drc" = "ef143b293fbbb1722f590d59cd3d942fec5bde6ae216e8a8224d46b87010f8dd"
+"libs.tech/klayout/tech/drc/rule_decks/antenna.drc" = "95f158afbdcfe1537488964d0545b7450a0c0d28a627cfb57f76e4628e7671f0"
+"libs.tech/klayout/tech/drc/rule_decks/sg13g2_maximal.drc" = "9516612355c2d96aaffd15281727816b52cda43beffbcc54df42488aaac812db"
+"libs.tech/klayout/tech/drc/rule_decks/sg13g2_tech_default.json" = "07930b016cdffe14c2cb82b47fbec193643347607db6d44aa1abfdece056cd2f"
+"libs.tech/klayout/python/sg13g2_pycell_lib/sg13g2_tech_mod.json" = "cfb576915468d94d01dc26b6f3dded18ffa004e8c978777141d3866661e33c8f"
+"libs.tech/klayout/tech/lvs/sg13g2.lvs" = "e01bcb1ec5858e8069bade8f7fd7ec28c1026fc2fd0590e8f611d3398a5bbbd7"
+"libs.tech/ngspice/models/cornerMOSlv.lib" = "03d505847c880d233b341be115a1e5460edf4d8e9b3e8a7df791a52fa4455d67"
+"libs.tech/ngspice/models/sg13g2_moslv_mod.lib" = "124c48af28aee8f4788170b50dbb4d798e7d830c6bb37516f749e16f676fa9db"
+"libs.tech/ngspice/models/sg13g2_moslv_parm.lib" = "cbf10b8453a18bb70b8ad0d6e40faa0937338e699b5460947a94900db6c92a6e"
+"libs.tech/ngspice/models/sg13g2_moslv_stat.lib" = "7f4cf8df714e327348ba3975a2630e9d7dd7ae1a7a88817df4890e82745f0f52"
+
+[layers]
+Activ = { drawing = [1, 0] }
+GatPoly = { drawing = [5, 0] }
+Cont = { drawing = [6, 0] }
+NWell = { drawing = [31, 0] }
+pSD = { drawing = [14, 0] }
+Metal1 = { drawing = [8, 0], pin = [8, 2], text = [8, 25] }
+Via1 = { drawing = [19, 0] }
+Metal2 = { drawing = [10, 0], pin = [10, 2], text = [10, 25] }
+Via2 = { drawing = [29, 0] }
+Metal3 = { drawing = [30, 0], pin = [30, 2], text = [30, 25] }
+Via3 = { drawing = [49, 0] }
+Metal4 = { drawing = [50, 0], pin = [50, 2], text = [50, 25] }
+Via4 = { drawing = [66, 0] }
+Metal5 = { drawing = [67, 0], pin = [67, 2], text = [67, 25] }
+TopVia1 = { drawing = [125, 0] }
+TopMetal1 = { drawing = [126, 0], pin = [126, 2], text = [126, 25] }
+TopVia2 = { drawing = [133, 0] }
+TopMetal2 = { drawing = [134, 0], pin = [134, 2], text = [134, 25] }
+SRAM = { drawing = [25, 0] }
+TEXT = { drawing = [63, 0] }
+
+[grid]
+pitch_x = 480
+pitch_y = 420
+offset_x = 0
+offset_y = 0
+
+# M1.a/b/e/d, Mn.a/b/e/d of the decks.
+[[routing]]
+name = "Metal1"
+dir = "horizontal"
+width = 160
+space = 180
+wide_space = 220
+wide_width = 300
+min_area = 90000
+
+[[routing]]
+name = "Metal2"
+dir = "vertical"
+width = 200
+space = 210
+wide_space = 240
+wide_width = 390
+min_area = 144000
+
+[[routing]]
+name = "Metal3"
+dir = "horizontal"
+width = 200
+space = 210
+wide_space = 240
+wide_width = 390
+min_area = 144000
+
+[[routing]]
+name = "Metal4"
+dir = "vertical"
+width = 200
+space = 210
+wide_space = 240
+wide_width = 390
+min_area = 144000
+
+[[routing]]
+name = "Metal5"
+dir = "horizontal"
+width = 200
+space = 210
+wide_space = 240
+wide_width = 390
+min_area = 144000
+
+# V1.a/b/c/c1, Vn.a/b/c/c1, Mn.c/c1 of the decks.
+[[vias]]
+name = "Via1"
+below = "Metal1"
+above = "Metal2"
+size = 190
+space = 220
+enc_below = 10
+endcap_below = 50
+enc_above = 5
+endcap_above = 50
+
+[[vias]]
+name = "Via2"
+below = "Metal2"
+above = "Metal3"
+size = 190
+space = 220
+enc_below = 5
+endcap_below = 50
+enc_above = 5
+endcap_above = 50
+
+[[vias]]
+name = "Via3"
+below = "Metal3"
+above = "Metal4"
+size = 190
+space = 220
+enc_below = 5
+endcap_below = 50
+enc_above = 5
+endcap_above = 50
+
+[[vias]]
+name = "Via4"
+below = "Metal4"
+above = "Metal5"
+size = 190
+space = 220
+enc_below = 5
+endcap_below = 50
+enc_above = 5
+endcap_above = 50
+
+[stdcells]
+site_width = 480
+row_height = 3780
+power = "VDD"
+ground = "VSS"
+lef = "libs.ref/sg13g2_stdcell/lef/sg13g2_stdcell.lef"
+gds = "libs.ref/sg13g2_stdcell/gds/sg13g2_stdcell.gds"
+cdl = "libs.ref/sg13g2_stdcell/cdl/sg13g2_stdcell.cdl"
+spice = "libs.ref/sg13g2_stdcell/spice/sg13g2_stdcell.spice"
+verilog = ["libs.ref/sg13g2_stdcell/verilog/sg13g2_udp.v", "libs.ref/sg13g2_stdcell/verilog/sg13g2_stdcell.v"]
+fillers = [[8, "sg13g2_fill_8"], [4, "sg13g2_fill_4"], [2, "sg13g2_fill_2"], [1, "sg13g2_fill_1"]]
+
+[stdcells.roles]
+latch = { cell = "sg13g2_dlhq_1", pins = { d = "D", gate = "GATE", q = "Q" }, sim_delay_ps = 250 }
+dff = { cell = "sg13g2_dfrbpq_1", pins = { d = "D", clk = "CLK", reset_n = "RESET_B", q = "Q" }, sim_delay_ps = 300 }
+icg = { cell = "sg13g2_lgcp_1", pins = { en = "GATE", clk = "CLK", gclk = "GCLK" }, sim_delay_ps = 200 }
+inv = { cell = "sg13g2_inv_1", pins = { a = "A", y = "Y" } }
+inv4 = { cell = "sg13g2_inv_4", pins = { a = "A", y = "Y" } }
+inv8 = { cell = "sg13g2_inv_8", pins = { a = "A", y = "Y" } }
+delay = { cell = "sg13g2_dlygate4sd3_1", pins = { a = "A", x = "X" }, sim_delay_ps = 450 }
+buf = { cell = "sg13g2_buf_2", pins = { a = "A", x = "X" } }
+buf4 = { cell = "sg13g2_buf_4", pins = { a = "A", x = "X" } }
+buf8 = { cell = "sg13g2_buf_8", pins = { a = "A", x = "X" } }
+and2 = { cell = "sg13g2_and2_1", pins = { a = "A", b = "B", x = "X" } }
+or2 = { cell = "sg13g2_or2_1", pins = { a = "A", b = "B", x = "X" } }
+nand2 = { cell = "sg13g2_nand2_1", pins = { a = "A", b = "B", y = "Y" } }
+nand3 = { cell = "sg13g2_nand3_1", pins = { a = "A", b = "B", c = "C", y = "Y" } }
+nand4 = { cell = "sg13g2_nand4_1", pins = { a = "A", b = "B", c = "C", d = "D", y = "Y" } }
+nor2 = { cell = "sg13g2_nor2_1", pins = { a = "A", b = "B", y = "Y" } }
+nor3 = { cell = "sg13g2_nor3_1", pins = { a = "A", b = "B", c = "C", y = "Y" } }
+nor4 = { cell = "sg13g2_nor4_1", pins = { a = "A", b = "B", c = "C", d = "D", y = "Y" } }
+mux2 = { cell = "sg13g2_mux2_1", pins = { a0 = "A0", a1 = "A1", s = "S", x = "X" } }
+tiehi = { cell = "sg13g2_tiehi", pins = { y = "L_HI" } }
+tielo = { cell = "sg13g2_tielo", pins = { y = "L_LO" } }
+
+# The three points the plan names, then the two cross corners the PDK models.
+[[corners]]
+name = "slow"
+vdd = 1.08
+temp_c = 125.0
+mos_section = "mos_ss"
+stdcell_liberty = "slow_1p08V_125C"
+
+[[corners]]
+name = "typ"
+vdd = 1.20
+temp_c = 25.0
+mos_section = "mos_tt"
+stdcell_liberty = "typ_1p20V_25C"
+
+[[corners]]
+name = "fast"
+vdd = 1.32
+temp_c = -55.0
+mos_section = "mos_ff"
+stdcell_liberty = "fast_1p32V_m40C"
+
+[[corners]]
+name = "sf"
+vdd = 1.20
+temp_c = 25.0
+mos_section = "mos_sf"
+stdcell_liberty = "typ_1p20V_25C"
+
+[[corners]]
+name = "fs"
+vdd = 1.20
+temp_c = 25.0
+mos_section = "mos_fs"
+stdcell_liberty = "typ_1p20V_25C"
+
+[models]
+mos_lib = "libs.tech/ngspice/models/cornerMOSlv.lib"
+osdi_dir = "libs.tech/ngspice/osdi"
+osdi = ["psp103.osdi", "psp103_nqs.osdi", "r3_cmc.osdi", "mosvar.osdi"]
+mismatch_section = "mos_tt_mismatch"
+
+[checks]
+drc_main = "libs.tech/klayout/tech/drc/ihp-sg13g2.drc"
+drc_rules_json = "libs.tech/klayout/python/sg13g2_pycell_lib/sg13g2_tech_mod.json"
+drc_rules_default_json = "libs.tech/klayout/tech/drc/rule_decks/sg13g2_tech_default.json"
+lvs = "libs.tech/klayout/tech/lvs/sg13g2.lvs"
+
+[checks.drc_decks]
+density = "libs.tech/klayout/tech/drc/rule_decks/density.drc"
+antenna = "libs.tech/klayout/tech/drc/rule_decks/antenna.drc"
+maximal = "libs.tech/klayout/tech/drc/rule_decks/sg13g2_maximal.drc"
