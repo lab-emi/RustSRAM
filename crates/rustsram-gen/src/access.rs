@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Where the router may reach a cell pin from the first routing layer above the cells.
+//!
+//! Every access is a cut on a node of the routing grid. The cut needs a landing on the pin
+//! layer that encloses it by the rule of the cut layer. Where the drawn metal of the pin
+//! already contains such a landing nothing is added; elsewhere a landing rectangle is
+//! added, and it is accepted only if it merges with the pin over at least the minimum width
+//! and keeps the minimum spacing to every other shape of the layer, the rest of its own pin
+//! included (a narrow notch is a violation like any other gap).
+
+use rustsram_cells::LeafLibrary;
+use rustsram_tech::{Dbu, Orient, Rect, Tech, Trans, geom};
+
+use crate::GenError;
+use crate::netlist::{Design, Instance};
+
+/// One way to reach a pin.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Access {
+    /// Vertical track of the cut.
+    pub ix: u32,
+    /// Horizontal track of the cut.
+    pub iy: u32,
+    /// Landing to draw on the pin layer, if the pin metal does not contain one.
+    pub patch: Option<Rect>,
+    /// Cost added to a route that ends here.
+    pub cost: f32,
+}
+
+/// The placement of an instance as a transformation of its cell.
+pub fn instance_trans(inst: &Instance, height: Dbu) -> Result<Trans, GenError> {
+    let loc = inst.loc.ok_or_else(|| GenError::Internal(format!("{} is not placed", inst.name)))?;
+    match loc.orient {
+        Orient::N => Ok(Trans::new(Orient::N, loc.x, loc.y)),
+        Orient::FS => Ok(Trans::new(Orient::FS, loc.x, loc.y + height)),
+        other => Err(GenError::Internal(format!("{}: orientation {other:?} is not a row orientation", inst.name))),
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Metal {
+    rect: Rect,
+    inst: u32,
+    /// Index of the owning pin in the cell abstract, or `u32::MAX` for internal metal.
+    pin: u32,
+}
+
+/// All drawn metal of the pin layer of a placed design, in a uniform bucket grid.
+#[derive(Debug)]
+pub struct PinLayerIndex {
+    bucket: Dbu,
+    nbx: i64,
+    nby: i64,
+    buckets: Vec<Vec<u32>>,
+    metal: Vec<Metal>,
+    /// For every instance, the range of its rectangles in `metal`.
+    ranges: Vec<(u32, u32)>,
+    pitch_x: Dbu,
+    pitch_y: Dbu,
+    off_x: Dbu,
+    off_y: Dbu,
+    half_cut: Dbu,
+    enclosure: Dbu,
+    endcap: Dbu,
+    space: Dbu,
+    width: Dbu,
+}
+
+/// Rectangles of the pin layer above which the index refuses to build (64 bytes each with
+/// their bucket entries).
+const MAX_RECTS: usize = 16_000_000;
+
+impl PinLayerIndex {
+    /// Collects the pin-layer metal of every placed instance.
+    pub fn build(design: &Design, tech: &Tech, cells: &LeafLibrary, width: Dbu, height: Dbu) -> Result<Self, GenError> {
+        let layer = tech.routing.first().ok_or_else(|| GenError::Tech("no routing layer".into()))?;
+        let via = tech.via_above(0).ok_or_else(|| GenError::Tech("no cut above the pin layer".into()))?;
+        let bucket = 4 * tech.grid.pitch_x.max(tech.grid.pitch_y);
+        let nbx = width / bucket + 1;
+        let nby = height / bucket + 1;
+        let mut index = Self {
+            bucket,
+            nbx,
+            nby,
+            buckets: vec![Vec::new(); (nbx * nby) as usize],
+            metal: Vec::new(),
+            ranges: Vec::with_capacity(design.insts.len()),
+            pitch_x: tech.grid.pitch_x,
+            pitch_y: tech.grid.pitch_y,
+            off_x: tech.grid.offset_x,
+            off_y: tech.grid.offset_y,
+            half_cut: via.size / 2,
+            enclosure: via.enc_below,
+            endcap: via.endcap_below,
+            space: layer.space,
+            width: layer.width,
+        };
+        if via.size % 2 != 0 {
+            return Err(GenError::Tech(format!("{}: odd cut size cannot be centred on a track", via.name)));
+        }
+        for (i, inst) in design.insts.iter().enumerate() {
+            let leaf = cells.get(&inst.cell).map_err(|e| GenError::Cells(e.to_string()))?;
+            let trans = instance_trans(inst, leaf.height)?;
+            let start = index.metal.len() as u32;
+            if let Some(rects) = leaf.metal.get(&layer.name) {
+                for (r, pin) in rects {
+                    if index.metal.len() >= MAX_RECTS {
+                        return Err(GenError::Internal(format!("more than {MAX_RECTS} rectangles on {}", layer.name)));
+                    }
+                    let rect = trans.rect(r);
+                    let id = index.metal.len() as u32;
+                    index.metal.push(Metal { rect, inst: i as u32, pin: pin.map_or(u32::MAX, |p| p as u32) });
+                    let (bx0, by0, bx1, by1) = index.span(&rect);
+                    for by in by0..=by1 {
+                        for bx in bx0..=bx1 {
+                            index.buckets[(by * nbx + bx) as usize].push(id);
+                        }
+                    }
+                }
+            }
+            index.ranges.push((start, index.metal.len() as u32));
+        }
+        Ok(index)
+    }
+
+    fn span(&self, r: &Rect) -> (i64, i64, i64, i64) {
+        let clamp = |v: Dbu, n: i64| (v.div_euclid(self.bucket)).clamp(0, n - 1);
+        (clamp(r.x0, self.nbx), clamp(r.y0, self.nby), clamp(r.x1, self.nbx), clamp(r.y1, self.nby))
+    }
+
+    /// Whether the union of `rects` covers `target`.
+    fn covered(target: Rect, rects: &[Rect]) -> bool {
+        let mut todo = vec![target];
+        for r in rects {
+            let mut next = Vec::with_capacity(todo.len());
+            for t in todo {
+                if !t.overlaps(r) {
+                    next.push(t);
+                    continue;
+                }
+                // Up to four parts of `t` stick out of `r`.
+                if t.x0 < r.x0 {
+                    next.push(Rect { x1: r.x0, ..t });
+                }
+                if t.x1 > r.x1 {
+                    next.push(Rect { x0: r.x1, ..t });
+                }
+                let (x0, x1) = (t.x0.max(r.x0), t.x1.min(r.x1));
+                if t.y0 < r.y0 {
+                    next.push(Rect { x0, x1, y0: t.y0, y1: r.y0 });
+                }
+                if t.y1 > r.y1 {
+                    next.push(Rect { x0, x1, y0: r.y1, y1: t.y1 });
+                }
+            }
+            todo = next;
+            if todo.is_empty() {
+                return true;
+            }
+        }
+        todo.is_empty()
+    }
+
+    /// Whether a landing may be drawn on pin `pin` of instance `inst`. Only the part of the
+    /// landing outside the pin's own metal is new: that part must keep the spacing to all
+    /// other metal, and to the pin's own metal unless it shares an edge with it (a gap would
+    /// be a notch, a corner contact a pinch). The landing must merge with the pin over at
+    /// least the minimum width.
+    fn patch_fits(&self, patch: &Rect, own: &[Rect], inst: u32, pin: u32) -> bool {
+        let joined = own.iter().any(|r| patch.intersection(r).is_some_and(|i| i.width().max(i.height()) >= self.width && i.width().min(i.height()) > 0));
+        if !joined {
+            return false;
+        }
+        let limit = self.space as i128 * self.space as i128;
+        for part in geom::subtract(*patch, own) {
+            let reach = part.grown(self.space);
+            let (bx0, by0, bx1, by1) = self.span(&reach);
+            for by in by0..=by1 {
+                for bx in bx0..=bx1 {
+                    for &id in &self.buckets[(by * self.nbx + bx) as usize] {
+                        let m = &self.metal[id as usize];
+                        let d = part.dist2(&m.rect);
+                        if d >= limit {
+                            continue;
+                        }
+                        if m.inst == inst && m.pin == pin && d == 0 {
+                            let i = part.intersection(&m.rect).expect("touching rectangles intersect");
+                            if i.width() > 0 || i.height() > 0 {
+                                continue;
+                            }
+                        }
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// The accesses of pin `pin` (index into the cell abstract) of instance `inst`.
+    pub fn accesses(&self, inst: u32, pin: u32) -> Vec<Access> {
+        let (start, end) = self.ranges[inst as usize];
+        let own: Vec<Rect> = self.metal[start as usize..end as usize].iter().filter(|m| m.pin == pin).map(|m| m.rect).collect();
+        let Some(bbox) = own.iter().copied().reduce(|a, b| a.union(&b)) else {
+            return Vec::new();
+        };
+        let long = self.half_cut + self.endcap;
+        let short = self.half_cut + self.enclosure;
+        let reach = bbox.grown(long);
+        let ix0 = (reach.x0 - self.off_x).div_euclid(self.pitch_x).max(0);
+        let ix1 = (reach.x1 - self.off_x).div_euclid(self.pitch_x);
+        let iy0 = (reach.y0 - self.off_y).div_euclid(self.pitch_y).max(0);
+        let iy1 = (reach.y1 - self.off_y).div_euclid(self.pitch_y);
+        let mut out = Vec::new();
+        for iy in iy0..=iy1 {
+            for ix in ix0..=ix1 {
+                let (cx, cy) = (self.off_x + ix * self.pitch_x, self.off_y + iy * self.pitch_y);
+                let landings = [Rect::centered(cx, cy, long, short), Rect::centered(cx, cy, short, long)];
+                if landings.iter().any(|l| Self::covered(*l, &own)) {
+                    out.push(Access { ix: ix as u32, iy: iy as u32, patch: None, cost: 0.0 });
+                } else if let Some(patch) = landings.iter().find(|l| self.patch_fits(l, &own, inst, pin)) {
+                    out.push(Access { ix: ix as u32, iy: iy as u32, patch: Some(*patch), cost: 0.5 });
+                }
+            }
+        }
+        out
+    }
+
+    /// Pin-layer rectangles of the given pin of an instance.
+    pub fn pin_metal(&self, inst: u32, pin: u32) -> Vec<Rect> {
+        let (start, end) = self.ranges[inst as usize];
+        self.metal[start as usize..end as usize].iter().filter(|m| m.pin == pin).map(|m| m.rect).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coverage_needs_the_whole_target() {
+        let t = Rect::new(0, 0, 290, 210);
+        assert!(PinLayerIndex::covered(t, &[Rect::new(-10, -10, 300, 220)]));
+        assert!(PinLayerIndex::covered(t, &[Rect::new(0, 0, 150, 210), Rect::new(150, 0, 290, 210)]));
+        assert!(!PinLayerIndex::covered(t, &[Rect::new(0, 0, 150, 210), Rect::new(160, 0, 290, 210)]));
+        assert!(!PinLayerIndex::covered(t, &[]));
+    }
+}

@@ -3,9 +3,17 @@
 //!
 //! * [`netlist`]: instances, nets, ports and floorplan zones.
 //! * [`regfile`]: the logic of a register file from standard cells.
+//! * [`place`]: structured placement with fillers.
+//! * [`access`]: where a cell pin can be reached from the routing grid.
+//! * [`route`]: the track-grid router.
+//! * [`physical`]: pins, power stripes and the drawn layout.
 
+pub mod access;
 pub mod netlist;
+pub mod physical;
+pub mod place;
 pub mod regfile;
+pub mod route;
 
 /// Errors of a generator.
 #[derive(Debug, thiserror::Error)]

@@ -210,6 +210,21 @@ pub struct Checks {
     pub drc_rules_default_json: String,
     /// LVS deck, relative to the PDK root.
     pub lvs: String,
+    /// Executable that runs the decks.
+    pub tool: String,
+    /// `key=value` switches every DRC deck is run with.
+    pub drc_args: Vec<String>,
+    /// `key=value` switches the LVS deck is run with.
+    pub lvs_args: Vec<String>,
+    /// Text the LVS deck logs when the netlists match.
+    pub lvs_match: String,
+    /// Text the LVS deck logs when they do not.
+    pub lvs_mismatch: String,
+    /// Rules that are properties of a whole chip and cannot be met or broken by a macro
+    /// alone, by rule name, with the reason. A deck run that reports only these rules is
+    /// accepted for a macro; the rules are listed in the check record.
+    #[serde(default)]
+    pub chip_level: BTreeMap<String, String>,
 }
 
 /// The PDK revision a description was written against.

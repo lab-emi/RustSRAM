@@ -247,6 +247,55 @@ impl Trans {
     }
 }
 
+/// The part of `outer` not covered by any of `holes`, as non-overlapping rectangles.
+///
+/// Horizontal slabs between the hole edges are cut at the holes; slabs with the same cuts
+/// are joined. Work is `O(h^2 log h)` in the number of holes.
+pub fn subtract(outer: Rect, holes: &[Rect]) -> Vec<Rect> {
+    let holes: Vec<Rect> = holes.iter().filter_map(|h| h.intersection(&outer)).filter(|h| h.width() > 0 && h.height() > 0).collect();
+    let mut ys: Vec<Dbu> = vec![outer.y0, outer.y1];
+    for h in &holes {
+        ys.push(h.y0);
+        ys.push(h.y1);
+    }
+    ys.sort_unstable();
+    ys.dedup();
+    let mut out: Vec<Rect> = Vec::new();
+    let mut open: Vec<Rect> = Vec::new(); // rectangles of the previous slab, still growing
+    for pair in ys.windows(2) {
+        let (y0, y1) = (pair[0], pair[1]);
+        let mut cuts: Vec<(Dbu, Dbu)> = holes.iter().filter(|h| h.y0 < y1 && h.y1 > y0).map(|h| (h.x0, h.x1)).collect();
+        cuts.sort_unstable();
+        let mut spans: Vec<(Dbu, Dbu)> = Vec::new();
+        let mut x = outer.x0;
+        for (a, b) in cuts {
+            if a > x {
+                spans.push((x, a));
+            }
+            x = x.max(b);
+        }
+        if x < outer.x1 {
+            spans.push((x, outer.x1));
+        }
+        let mut next: Vec<Rect> = Vec::with_capacity(spans.len());
+        for (a, b) in spans {
+            match open.iter().position(|r| r.x0 == a && r.x1 == b && r.y1 == y0) {
+                Some(i) => {
+                    let mut r = open.swap_remove(i);
+                    r.y1 = y1;
+                    next.push(r);
+                }
+                None => next.push(Rect { x0: a, y0, x1: b, y1 }),
+            }
+        }
+        out.append(&mut open);
+        open = next;
+    }
+    out.append(&mut open);
+    out.sort_unstable_by_key(|r| (r.y0, r.x0));
+    out
+}
+
 /// A rectilinear polygon cut into non-overlapping rectangles by horizontal slabs.
 ///
 /// Returns `None` when an edge is not axis-parallel. Work is `O(n^2)` in the vertex count and
@@ -296,6 +345,22 @@ pub fn rectilinear_to_rects(pts: &[Point]) -> Option<Vec<Rect>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subtract_leaves_the_uncovered_area() {
+        let outer = Rect::new(0, 0, 100, 100);
+        let holes = [Rect::new(10, 0, 20, 30), Rect::new(60, 0, 70, 30), Rect::new(40, 50, 50, 100)];
+        let rest = subtract(outer, &holes);
+        let area: i128 = rest.iter().map(Rect::area).sum();
+        assert_eq!(area, 100 * 100 - 2 * 10 * 30 - 10 * 50);
+        for (i, a) in rest.iter().enumerate() {
+            assert!(holes.iter().all(|h| !h.overlaps(a)));
+            assert!(rest[i + 1..].iter().all(|b| !a.overlaps(b)));
+        }
+        // A stripe over the full height splits the area in two columns, not in slabs.
+        assert_eq!(subtract(outer, &[Rect::new(40, -5, 60, 105)]), vec![Rect::new(0, 0, 40, 100), Rect::new(60, 0, 100, 100)]);
+        assert_eq!(subtract(outer, &[]), vec![outer]);
+    }
 
     #[test]
     fn orient_composition_matches_point_application() {

@@ -422,7 +422,8 @@ impl Writer {
     fn strans(&mut self, o: Orient) {
         let (mirror, rot) = o.gds();
         if mirror || rot != 0 {
-            self.int2(STRANS, &[if mirror { i16::MIN } else { 0 }]);
+            // STRANS is a bit array (data type 1), not an integer; strict readers insist.
+            self.rec(STRANS, 1, &[if mirror { 0x80 } else { 0 }, 0]);
             if rot != 0 {
                 self.rec(ANGLE, 5, &to_real8(90.0 * rot as f64));
             }

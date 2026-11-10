@@ -1,0 +1,7 @@
+# The smallest reference register file: 8 words of 4 bits, one read and one write port.
+name = "rf_8x4_1r1w"
+product = "regfile"
+pdk = "ihp-sg13g2"
+words = 8
+width = 4
+ports = "1r1w"
