@@ -28,6 +28,45 @@ and ageing are not established by these checks. Every release says so, and
 users tape out at their own risk. A check whose tool is missing is recorded as
 `unverified`, never as passed.
 
+## Performance target
+
+For every memory macro IHP ships prebuilt in SG13G2, the RustSRAM macro of the
+same words, width and ports is to be better on each of these, measured after
+layout:
+
+| Metric | Measured as |
+|---|---|
+| Maximum clock frequency | shortest cycle at which every read and write is correct, at the slow corner |
+| Area | macro area, and bits per µm² |
+| Dynamic energy | energy per read and per write access, at the typical corner |
+| Leakage | static power with the clock stopped, at the typical and the fast corner |
+
+How the comparison is kept honest:
+
+- **Same method on both sides.** The prebuilt GDS and the compiled GDS go
+  through the same extraction, the same simulator, the same corners
+  (1.08 V / 125 °C, 1.20 V / 25 °C, 1.32 V / −55 °C) and the same stimulus.
+  Numbers from IHP's Liberty files are reported beside them, not used as the
+  baseline.
+- **Same function.** Most prebuilt macros carry a bit mask and a BIST
+  interface (`_bm_bist`). A compiled macro is compared with the same features,
+  or the difference is stated in the result.
+- **A scoreboard, not a slogan.** Results are published per macro and per
+  metric, losses included. "Better than the prebuilt macros" is said only for
+  the macros and metrics where the measurement shows it.
+
+What the baseline looks like, from the PDK's Liberty files (v0.3.0): the
+one-port 1024 × 32 macro is 140,183 µm² (4.28 µm² per bit), the 8192 × 32 one
+939,915 µm² (3.59 µm² per bit), the two-port 1024 × 32 one 264,167 µm². At
+these densities the area target cannot be met with a bitcell drawn to logic
+rules; it needs the PDK's bitcell kit or a cell of the same class. That makes
+the bitcell decision of phase 0 the first thing the target depends on. If the
+kit cannot be reused, the area target is dropped for SRAM and said so, and the
+other three remain.
+
+The target applies to SRAM. Register files have no prebuilt counterpart; they
+are measured against the same memory synthesised from RTL.
+
 ## Scope of phase 1
 
 ### Products
@@ -57,8 +96,9 @@ point decides part of the plan and is confirmed again in phase 0.
 
 - The PDK ships 28 prebuilt memory macros (`sg13g2_sram`, one- and two-port)
   but no generator.
-- Their GDS contains a bitcell kit (`RM_IHPSG13_1P_BITKIT_*`); the one-port
-  cell is 1.76 × 1.99 µm.
+- Their GDS contains a bitcell kit (`RM_IHPSG13_1P_BITKIT_*`), with a cell
+  `…_CELL_SUB` of 1.76 × 1.99 µm; how many bits one such cell holds is not
+  checked yet.
 - The open KLayout DRC deck exempts shapes under the `SRAM` marker layer
   (25/0) from part of the logic rules, and the LVS deck has SRAM helpers. A
   bitcell drawn to tighter rules is therefore checkable with open tools, which
@@ -112,12 +152,14 @@ Each phase ends when its exit criteria are met on recorded evidence.
 - Settle the three unknowns above.
 - Run the PDK's DRC and LVS on two prebuilt macros and on defect controls, so
   the harness is trusted before it judges our own layouts.
-- Simulate one prebuilt macro to obtain reference timing and area.
+- Build the baseline of the performance target: extract and simulate the
+  prebuilt macros with the method that will later measure ours, starting with
+  one small and one large one-port macro and one two-port macro.
 - Fix the specification format and the manifest.
 
 Exit: a documented decision on the bitcell route (reuse the PDK kit, or draw
-6T and 8T cells to logic rules), and a harness that passes the prebuilt macros
-and rejects every control.
+6T and 8T cells to logic rules), a harness that passes the prebuilt macros and
+rejects every control, and baseline numbers for the first three macros.
 
 ### 1A. Register files from standard cells
 
@@ -142,9 +184,10 @@ gate, and carries over to any PDK with a cell library.
 - Margins by simulation: read stability, write margin and sense offset across
   corners and mismatch.
 
-Exit: `1rw` macros over the range of the PDK's prebuilt one-port macros pass
-every gate; area and timing are reported beside the prebuilt macro of the same
-size.
+Exit: for each of the PDK's 18 prebuilt one-port macros, the `1rw` macro of
+the same size passes every gate, and the scoreboard of the four metrics is
+published. The phase is not closed on a macro that loses a metric without a
+stated reason and a decision to accept it.
 
 ### 1C. Two-port and dual-port SRAM
 
@@ -152,7 +195,9 @@ size.
 - Behaviour for simultaneous access to one address, defined in the Verilog
   model and checked in simulation.
 
-Exit: both configurations pass every gate over a reference set.
+Exit: both configurations pass every gate over a reference set, and the
+PDK's 10 prebuilt two-port macros are on the scoreboard against the
+configuration their ports correspond to (read from their views in phase 0).
 
 ### 1D. Characterisation, release and tracking
 
@@ -184,6 +229,8 @@ As they gain decks and models that allow the same claims.
 | Whole-macro simulation is too slow | Critical-path netlists checked against whole-macro runs on small sizes; RustSpice for scale |
 | Mismatch models are optimistic | State the sigma level reached, not a yield |
 | The PDK changes rules or cells | Rule 4; a release names the revisions it passed on |
+| The prebuilt macros are tuned by the foundry and may not be beaten on all four metrics at once | Per-macro scoreboard; trade-offs chosen per metric and stated; no blanket claim |
+| Our extraction flatters our own layout | The same extraction on both sides; cross-check a sample with a second extractor |
 | No silicon | Stated in every release; IHP's open shuttles are the path to measured macros later |
 
 ## Open decisions
