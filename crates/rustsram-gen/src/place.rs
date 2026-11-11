@@ -60,7 +60,11 @@ pub struct Floorplan {
 impl Floorplan {
     /// Orientation of a row.
     pub fn row_orient(row: u32) -> Orient {
-        if row.is_multiple_of(2) { Orient::N } else { Orient::FS }
+        if row.is_multiple_of(2) {
+            Orient::N
+        } else {
+            Orient::FS
+        }
     }
 
     /// Whether the rail at the bottom of `row` (0..=rows) is the ground rail.
@@ -89,9 +93,15 @@ impl Widths<'_> {
         if let Some(&w) = self.cache.get(cell) {
             return Ok(w);
         }
-        let leaf = self.cells.get(cell).map_err(|e| GenError::Cells(e.to_string()))?;
+        let leaf = self
+            .cells
+            .get(cell)
+            .map_err(|e| GenError::Cells(e.to_string()))?;
         if leaf.width % self.site != 0 {
-            return Err(GenError::Cells(format!("{cell}: width {} is not a multiple of the site", leaf.width)));
+            return Err(GenError::Cells(format!(
+                "{cell}: width {} is not a multiple of the site",
+                leaf.width
+            )));
         }
         let w = (leaf.width / self.site) as u32;
         self.cache.insert(cell.to_string(), w);
@@ -107,7 +117,10 @@ fn pack_rows(cells: &[(u32, u32)], rows: u32, capacity: u32) -> Option<Vec<u32>>
     for &(preferred, width) in cells {
         let mut placed = None;
         for d in 0..=STRIP_DISPLACEMENT {
-            for candidate in [preferred.checked_add(d), preferred.checked_sub(d)].into_iter().flatten() {
+            for candidate in [preferred.checked_add(d), preferred.checked_sub(d)]
+                .into_iter()
+                .flatten()
+            {
                 if candidate < rows && used[candidate as usize] + width <= capacity {
                     placed = Some(candidate);
                     break;
@@ -134,7 +147,10 @@ fn pack_bottom(cells: &[(u32, u32)], width: u32, rows: u32) -> Option<Vec<(u32, 
     let mut by_row: Vec<Vec<usize>> = vec![Vec::new(); rows as usize];
     let mut out = Vec::with_capacity(cells.len());
     for (i, &(_, w)) in cells.iter().enumerate() {
-        let (row, &at) = frontier.iter().enumerate().min_by_key(|(row, f)| (**f, *row))?;
+        let (row, &at) = frontier
+            .iter()
+            .enumerate()
+            .min_by_key(|(row, f)| (**f, *row))?;
         if at + w > width {
             return None;
         }
@@ -159,9 +175,15 @@ pub fn place(rf: &mut Regfile, tech: &Tech, cells: &LeafLibrary) -> Result<Floor
     let site = tech.stdcells.site_width;
     let row_h = tech.stdcells.row_height;
     if site != tech.grid.pitch_x || row_h % tech.grid.pitch_y != 0 {
-        return Err(GenError::Tech("the routing grid must match the placement site and divide the row height".into()));
+        return Err(GenError::Tech(
+            "the routing grid must match the placement site and divide the row height".into(),
+        ));
     }
-    let mut widths = Widths { cells, site, cache: BTreeMap::new() };
+    let mut widths = Widths {
+        cells,
+        site,
+        cache: BTreeMap::new(),
+    };
     let design = &mut rf.design;
     let rows = rf.rows;
 
@@ -198,7 +220,12 @@ pub fn place(rf: &mut Regfile, tech: &Tech, cells: &LeafLibrary) -> Result<Floor
         }
     }
     let periphery_total: u32 = periphery_items.iter().map(|c| c.2).sum();
-    let mut periphery_w = periphery_items.iter().map(|c| c.2).max().unwrap_or(0).max(periphery_total.div_ceil(rows.max(1)));
+    let mut periphery_w = periphery_items
+        .iter()
+        .map(|c| c.2)
+        .max()
+        .unwrap_or(0)
+        .max(periphery_total.div_ceil(rows.max(1)));
     let wanted: Vec<(u32, u32)> = periphery_items.iter().map(|c| (c.1, c.2)).collect();
     let periphery_rows = loop {
         if let Some(a) = pack_rows(&wanted, rows, periphery_w) {
@@ -240,7 +267,9 @@ pub fn place(rf: &mut Regfile, tech: &Tech, cells: &LeafLibrary) -> Result<Floor
             }
             capacity += 1;
             if capacity > total.max(widest) {
-                return Err(GenError::Place(format!("read-tree strip {group} cannot be packed")));
+                return Err(GenError::Place(format!(
+                    "read-tree strip {group} cannot be packed"
+                )));
             }
         };
         strip_w.insert(*group, capacity);
@@ -250,8 +279,16 @@ pub fn place(rf: &mut Regfile, tech: &Tech, cells: &LeafLibrary) -> Result<Floor
     }
 
     // ---- positions of the array columns, relative to the first of them ---------------------
-    if rf.columns.first() != Some(&PlanColumn::Periphery) || rf.columns.iter().skip(1).any(|c| *c == PlanColumn::Periphery) {
-        return Err(GenError::Internal("the floorplan must start with its one periphery column".into()));
+    if rf.columns.first() != Some(&PlanColumn::Periphery)
+        || rf
+            .columns
+            .iter()
+            .skip(1)
+            .any(|c| *c == PlanColumn::Periphery)
+    {
+        return Err(GenError::Internal(
+            "the floorplan must start with its one periphery column".into(),
+        ));
     }
     let mut rel: Vec<(PlanColumn, u32, u32)> = Vec::with_capacity(rf.columns.len());
     let mut array_w = 0u32;
@@ -286,14 +323,21 @@ pub fn place(rf: &mut Regfile, tech: &Tech, cells: &LeafLibrary) -> Result<Floor
         bottom_cells.push((i, 0, sum(&[i], design)?));
     }
     for (bit, list) in &column {
-        let start = bit_zone.get(bit).map(|z| z.0).ok_or_else(|| GenError::Internal(format!("no storage column for bit {bit}")))?;
+        let start = bit_zone
+            .get(bit)
+            .map(|z| z.0)
+            .ok_or_else(|| GenError::Internal(format!("no storage column for bit {bit}")))?;
         for &i in list {
             bottom_cells.push((i, periphery_w + start, sum(&[i], design)?));
         }
     }
     let bottom_items: Vec<(u32, u32)> = bottom_cells.iter().map(|c| (c.1, c.2)).collect();
-    let Some(bottom_rows) = (1..=MAX_BOTTOM_ROWS).find(|r| pack_bottom(&bottom_items, sites, *r).is_some()) else {
-        return Err(GenError::Place(format!("the logic below the array does not fit in {MAX_BOTTOM_ROWS} rows")));
+    let Some(bottom_rows) =
+        (1..=MAX_BOTTOM_ROWS).find(|r| pack_bottom(&bottom_items, sites, *r).is_some())
+    else {
+        return Err(GenError::Place(format!(
+            "the logic below the array does not fit in {MAX_BOTTOM_ROWS} rows"
+        )));
     };
 
     // ---- x of every plan column -------------------------------------------------------------
@@ -332,7 +376,10 @@ pub fn place(rf: &mut Regfile, tech: &Tech, cells: &LeafLibrary) -> Result<Floor
     for (&(i, _, w), (shelf, x)) in bottom_cells.iter().zip(packed) {
         put(design, i, bottom_rows - 1 - shelf, x, w);
     }
-    let bit_zones: Vec<(u32, u32)> = bit_zone.values().map(|&(x, w)| (periphery_w + x, w)).collect();
+    let bit_zones: Vec<(u32, u32)> = bit_zone
+        .values()
+        .map(|&(x, w)| (periphery_w + x, w))
+        .collect();
     // Pack the periphery against the array: the gates that drive a row sit next to it.
     let mut used = vec![0u32; rows as usize];
     for (&(_, _, w), &row) in periphery_items.iter().zip(&periphery_rows) {
@@ -345,7 +392,11 @@ pub fn place(rf: &mut Regfile, tech: &Tech, cells: &LeafLibrary) -> Result<Floor
     }
     for ((bit, row), list) in &bits {
         // Read gates come last in a bit; they belong next to the strip that collects them.
-        let mirrored = rf.right_of_strip.get(*bit as usize).copied().unwrap_or(false);
+        let mirrored = rf
+            .right_of_strip
+            .get(*bit as usize)
+            .copied()
+            .unwrap_or(false);
         let mut order: Vec<usize> = list.clone();
         if mirrored {
             order.reverse();
@@ -389,7 +440,14 @@ pub fn place(rf: &mut Regfile, tech: &Tech, cells: &LeafLibrary) -> Result<Floor
 /// Closes every gap of every row with filler cells. `occupied[row]` lists the placed cells
 /// as `(first site, width)`; `row_sites(row)` is the width of the row in sites. Returns the
 /// number of fillers added.
-fn fill_rows(design: &mut Design, tech: &Tech, occupied: &mut [Vec<(u32, u32)>], row_sites: impl Fn(u32) -> u32, origin_x: Dbu, origin_y: Dbu) -> Result<usize, GenError> {
+fn fill_rows(
+    design: &mut Design,
+    tech: &Tech,
+    occupied: &mut [Vec<(u32, u32)>],
+    row_sites: impl Fn(u32) -> u32,
+    origin_x: Dbu,
+    origin_y: Dbu,
+) -> Result<usize, GenError> {
     let site = tech.stdcells.site_width;
     let row_h = tech.stdcells.row_height;
     let mut fillers = 0usize;
@@ -401,7 +459,9 @@ fn fill_rows(design: &mut Design, tech: &Tech, occupied: &mut [Vec<(u32, u32)>],
         let mut at = 0u32;
         for (start, w) in cells_in_row {
             if start < at {
-                return Err(GenError::Internal(format!("cells overlap in row {row} at site {start}")));
+                return Err(GenError::Internal(format!(
+                    "cells overlap in row {row} at site {start}"
+                )));
             }
             if start > at {
                 gaps.push((at, start - at));
@@ -409,7 +469,9 @@ fn fill_rows(design: &mut Design, tech: &Tech, occupied: &mut [Vec<(u32, u32)>],
             at = start + w;
         }
         if at > sites {
-            return Err(GenError::Internal(format!("row {row} is {at} sites wide, the floorplan {sites}")));
+            return Err(GenError::Internal(format!(
+                "row {row} is {at} sites wide, the floorplan {sites}"
+            )));
         }
         if at < sites {
             gaps.push((at, sites - at));
@@ -420,8 +482,17 @@ fn fill_rows(design: &mut Design, tech: &Tech, occupied: &mut [Vec<(u32, u32)>],
                     return Err(GenError::Tech("no filler cell of one site".into()));
                 };
                 let id = design.insts.len();
-                design.inst(format!("fill_{row}_{start}"), cell, Zone::Corner, Vec::new());
-                design.insts[id].loc = Some(Loc { x: origin_x + start as Dbu * site, y: origin_y + row as Dbu * row_h, orient: Floorplan::row_orient(row) });
+                design.inst(
+                    format!("fill_{row}_{start}"),
+                    cell,
+                    Zone::Corner,
+                    Vec::new(),
+                );
+                design.insts[id].loc = Some(Loc {
+                    x: origin_x + start as Dbu * site,
+                    y: origin_y + row as Dbu * row_h,
+                    orient: Floorplan::row_orient(row),
+                });
                 fillers += 1;
                 start += w;
                 left -= w;
@@ -445,16 +516,31 @@ const ARRAY_RIGHT_SITES: u32 = 2;
 /// The array stands in the upper right. The column periphery fills rows below it over the
 /// whole width, each bit under its columns, with the control logic at the left; the row
 /// periphery fills rows left of the array, each word-line driver near its row.
-pub fn place_sram(sram: &mut Sram, tech: &Tech, cells: &LeafLibrary) -> Result<Floorplan, GenError> {
+pub fn place_sram(
+    sram: &mut Sram,
+    tech: &Tech,
+    cells: &LeafLibrary,
+) -> Result<Floorplan, GenError> {
     let site = tech.stdcells.site_width;
     let row_h = tech.stdcells.row_height;
     if site != tech.grid.pitch_x || row_h % tech.grid.pitch_y != 0 {
-        return Err(GenError::Tech("the routing grid must match the placement site and divide the row height".into()));
+        return Err(GenError::Tech(
+            "the routing grid must match the placement site and divide the row height".into(),
+        ));
     }
-    let kit = tech.bitcell_kit.as_ref().ok_or_else(|| GenError::Tech(format!("{}: no bitcell kit is described", tech.name)))?;
-    let geometry = kit.geometry(sram.rows, sram.array_columns()).map_err(|e| GenError::Tech(e.to_string()))?;
+    let kit = tech
+        .bitcell_kit
+        .as_ref()
+        .ok_or_else(|| GenError::Tech(format!("{}: no bitcell kit is described", tech.name)))?;
+    let geometry = kit
+        .geometry(sram.rows, sram.array_columns())
+        .map_err(|e| GenError::Tech(e.to_string()))?;
     let outline = geometry.outline;
-    let mut widths = Widths { cells, site, cache: BTreeMap::new() };
+    let mut widths = Widths {
+        cells,
+        site,
+        cache: BTreeMap::new(),
+    };
     let design = &mut sram.design;
 
     // ---- the cells of each zone, in netlist order ---------------------------------------------
@@ -466,7 +552,12 @@ pub fn place_sram(sram: &mut Sram, tech: &Tech, cells: &LeafLibrary) -> Result<F
             Zone::Corner => corner.push(i),
             Zone::Column { bit } => column.entry(bit).or_default().push(i),
             Zone::RowPeriphery { row } => periphery.entry(row).or_default().push(i),
-            Zone::Bit { .. } | Zone::Strip { .. } => return Err(GenError::Internal(format!("{}: a storage zone in an SRAM", inst.name))),
+            Zone::Bit { .. } | Zone::Strip { .. } => {
+                return Err(GenError::Internal(format!(
+                    "{}: a storage zone in an SRAM",
+                    inst.name
+                )));
+            }
         }
     }
 
@@ -475,14 +566,25 @@ pub fn place_sram(sram: &mut Sram, tech: &Tech, cells: &LeafLibrary) -> Result<F
     let upper_rows = ((gap_y + outline.height() + row_h - 1) / row_h) as u32;
     let mut periphery_items: Vec<(usize, u32, u32)> = Vec::new(); // (instance, preferred row, width)
     for (row, list) in &periphery {
-        let y = gap_y - outline.y0 + *geometry.wordlines.get(*row as usize).ok_or_else(|| GenError::Internal(format!("row periphery of row {row}, which the array does not have")))?;
+        let y = gap_y - outline.y0
+            + *geometry.wordlines.get(*row as usize).ok_or_else(|| {
+                GenError::Internal(format!(
+                    "row periphery of row {row}, which the array does not have"
+                ))
+            })?;
         let preferred = ((y / row_h) as u32).min(upper_rows - 1);
         for &i in list {
             periphery_items.push((i, preferred, widths.of(&design.insts[i].cell)?));
         }
     }
     let periphery_total: u32 = periphery_items.iter().map(|c| c.2).sum();
-    let mut periphery_w = periphery_items.iter().map(|c| c.2).max().unwrap_or(0).max(periphery_total.div_ceil(upper_rows)).max(4);
+    let mut periphery_w = periphery_items
+        .iter()
+        .map(|c| c.2)
+        .max()
+        .unwrap_or(0)
+        .max(periphery_total.div_ceil(upper_rows))
+        .max(4);
     let wanted: Vec<(u32, u32)> = periphery_items.iter().map(|c| (c.1, c.2)).collect();
     let periphery_rows = loop {
         if let Some(a) = pack_rows(&wanted, upper_rows, periphery_w) {
@@ -502,13 +604,17 @@ pub fn place_sram(sram: &mut Sram, tech: &Tech, cells: &LeafLibrary) -> Result<F
     let sites = periphery_w + ARRAY_GAP_SITES + array_sites;
     let half_column = kit.block_pitch[0] / (2 * kit.block_columns as Dbu);
     let zone_of = |first: u32, count: u32| -> (u32, u32) {
-        let lines = geometry.bitlines[first as usize..(first + count) as usize].iter().flatten();
+        let lines = geometry.bitlines[first as usize..(first + count) as usize]
+            .iter()
+            .flatten();
         let x0 = lines.clone().min().copied().unwrap_or(0) - half_column / 2;
         let x1 = lines.max().copied().unwrap_or(0) + half_column / 2;
         let start = ((array_x + x0 - origin_x) / site).max(0) as u32;
         (start.min(sites - 1), (((x1 - x0) / site) as u32).max(1))
     };
-    let mut bit_zones: Vec<(u32, u32)> = (0..sram.width).map(|bit| zone_of(bit * sram.mux, sram.mux)).collect();
+    let mut bit_zones: Vec<(u32, u32)> = (0..sram.width)
+        .map(|bit| zone_of(bit * sram.mux, sram.mux))
+        .collect();
     bit_zones.push(zone_of(sram.columns, sram.reference_columns));
 
     // ---- the rows below the array -----------------------------------------------------------------
@@ -517,21 +623,32 @@ pub fn place_sram(sram: &mut Sram, tech: &Tech, cells: &LeafLibrary) -> Result<F
         bottom_cells.push((i, 0, widths.of(&design.insts[i].cell)?));
     }
     for (bit, list) in &column {
-        let start = bit_zones.get(*bit as usize).map(|z| z.0).ok_or_else(|| GenError::Internal(format!("no columns for bit {bit}")))?;
+        let start = bit_zones
+            .get(*bit as usize)
+            .map(|z| z.0)
+            .ok_or_else(|| GenError::Internal(format!("no columns for bit {bit}")))?;
         for &i in list {
             bottom_cells.push((i, start, widths.of(&design.insts[i].cell)?));
         }
     }
     let bottom_items: Vec<(u32, u32)> = bottom_cells.iter().map(|c| (c.1, c.2)).collect();
-    let Some(bottom_rows) = (1..=MAX_BOTTOM_ROWS).find(|r| pack_bottom(&bottom_items, sites, *r).is_some()) else {
-        return Err(GenError::Place(format!("the logic below the array does not fit in {MAX_BOTTOM_ROWS} rows")));
+    let Some(bottom_rows) =
+        (1..=MAX_BOTTOM_ROWS).find(|r| pack_bottom(&bottom_items, sites, *r).is_some())
+    else {
+        return Err(GenError::Place(format!(
+            "the logic below the array does not fit in {MAX_BOTTOM_ROWS} rows"
+        )));
     };
     let total_rows = bottom_rows + upper_rows;
 
     // ---- positions -----------------------------------------------------------------------------------
     let mut occupied: Vec<Vec<(u32, u32)>> = vec![Vec::new(); total_rows as usize];
     let mut put = |design: &mut Design, i: usize, row: u32, site_x: u32, w: u32| {
-        design.insts[i].loc = Some(Loc { x: origin_x + site_x as Dbu * site, y: origin_y + row as Dbu * row_h, orient: Floorplan::row_orient(row) });
+        design.insts[i].loc = Some(Loc {
+            x: origin_x + site_x as Dbu * site,
+            y: origin_y + row as Dbu * row_h,
+            orient: Floorplan::row_orient(row),
+        });
         occupied[row as usize].push((site_x, w));
     };
     let packed = pack_bottom(&bottom_items, sites, bottom_rows).expect("checked above");
@@ -548,7 +665,20 @@ pub fn place_sram(sram: &mut Sram, tech: &Tech, cells: &LeafLibrary) -> Result<F
         put(design, i, bottom_rows + row, cursor[row as usize], w);
         cursor[row as usize] += w;
     }
-    let fillers = fill_rows(design, tech, &mut occupied, |row| if row < bottom_rows { sites } else { periphery_w }, origin_x, origin_y)?;
+    let fillers = fill_rows(
+        design,
+        tech,
+        &mut occupied,
+        |row| {
+            if row < bottom_rows {
+                sites
+            } else {
+                periphery_w
+            }
+        },
+        origin_x,
+        origin_y,
+    )?;
 
     let upper_y = origin_y + bottom_rows as Dbu * row_h;
     Ok(Floorplan {
@@ -563,7 +693,10 @@ pub fn place_sram(sram: &mut Sram, tech: &Tech, cells: &LeafLibrary) -> Result<F
         bit_zones,
         fillers,
         upper_sites: periphery_w,
-        array: Some(ArrayPlace { origin: Point::new(array_x, upper_y + gap_y - outline.y0), geometry }),
+        array: Some(ArrayPlace {
+            origin: Point::new(array_x, upper_y + gap_y - outline.y0),
+            geometry,
+        }),
     })
 }
 

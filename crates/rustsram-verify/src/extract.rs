@@ -37,27 +37,61 @@ pub struct Extraction {
 }
 
 fn io(source: std::io::Error) -> ToolError {
-    ToolError::Io { tool: "filesystem".into(), source }
+    ToolError::Io {
+        tool: "filesystem".into(),
+        source,
+    }
 }
 
 /// Extracts cell `top` of `gds` into `dir`.
-pub fn extract(tech: &Tech, pdk_root: &Path, gds: &Path, top: &str, dir: &Path) -> Result<Extraction, ToolError> {
+pub fn extract(
+    tech: &Tech,
+    pdk_root: &Path,
+    gds: &Path,
+    top: &str,
+    dir: &Path,
+) -> Result<Extraction, ToolError> {
     fs::create_dir_all(dir.join("ext")).map_err(io)?;
     let dir = dir.canonicalize().map_err(io)?;
     let gds = gds.canonicalize().map_err(io)?;
     let out = dir.join(format!("{top}.spice"));
     let ext = dir.join("ext");
     let mut script = String::new();
-    writeln!(script, "crashbackups stop\ndrc off\ngds readonly false\ngds flatglob none").unwrap();
-    writeln!(script, "gds read {}\nload {top}\nselect top cell", gds.display()).unwrap();
+    writeln!(
+        script,
+        "crashbackups stop\ndrc off\ngds readonly false\ngds flatglob none"
+    )
+    .unwrap();
+    writeln!(
+        script,
+        "gds read {}\nload {top}\nselect top cell",
+        gds.display()
+    )
+    .unwrap();
     // One flat cell: every capacitance lands on a node of one netlist.
     writeln!(script, "flatten {top}_flat\nload {top}_flat\ncellname delete {top}\ncellname rename {top}_flat {top}\nload {top}\nselect top cell").unwrap();
-    writeln!(script, "extract path {}\nextract unique notopports\nextract all", ext.display()).unwrap();
-    writeln!(script, "feedback save {}", dir.join("feedback.txt").display()).unwrap();
+    writeln!(
+        script,
+        "extract path {}\nextract unique notopports\nextract all",
+        ext.display()
+    )
+    .unwrap();
+    writeln!(
+        script,
+        "feedback save {}",
+        dir.join("feedback.txt").display()
+    )
+    .unwrap();
     // The default netlist form keeps the capacitance of every node as extracted; the
     // subcircuit form of this extractor moves substrate capacitance between port nodes.
     writeln!(script, "ext2spice default\next2spice format ngspice\next2spice cthresh 0\next2spice rthresh infinite\next2spice merge none").unwrap();
-    writeln!(script, "ext2spice -p {} -o {}", ext.display(), out.display()).unwrap();
+    writeln!(
+        script,
+        "ext2spice -p {} -o {}",
+        ext.display(),
+        out.display()
+    )
+    .unwrap();
     writeln!(script, "puts \"EXTRACT_DONE\"\nquit -noprompt").unwrap();
     let script_path = dir.join("extract.tcl");
     fs::write(&script_path, script).map_err(io)?;
@@ -70,7 +104,11 @@ pub fn extract(tech: &Tech, pdk_root: &Path, gds: &Path, top: &str, dir: &Path) 
         script_path.display().to_string(),
     ];
     let run = tools::run(&tech.extract.tool, &args, &dir, &log, Limits::DECK)?;
-    let failed = || ToolError::Failed { tool: tech.extract.tool.clone(), status: 0, log: log.clone() };
+    let failed = || ToolError::Failed {
+        tool: tech.extract.tool.clone(),
+        status: 0,
+        log: log.clone(),
+    };
     let log_text = fs::read_to_string(&log).map_err(io)?;
     if !log_text.contains("EXTRACT_DONE") || !out.is_file() {
         return Err(failed());
@@ -89,7 +127,12 @@ pub fn extract(tech: &Tech, pdk_root: &Path, gds: &Path, top: &str, dir: &Path) 
     if ports.is_empty() {
         return Err(failed());
     }
-    Ok(Extraction { netlist: out, ports, wall_s: run.wall_s, log })
+    Ok(Extraction {
+        netlist: out,
+        ports,
+        wall_s: run.wall_s,
+        log,
+    })
 }
 
 /// A flat extracted netlist as one subcircuit.
@@ -120,7 +163,9 @@ fn spice_number(text: &str) -> Option<f64> {
         return None;
     }
     // The longest prefix that is a number; the rest is the unit suffix.
-    let end = (1..=t.len()).rev().find(|&i| t.is_char_boundary(i) && t[..i].parse::<f64>().is_ok())?;
+    let end = (1..=t.len())
+        .rev()
+        .find(|&i| t.is_char_boundary(i) && t[..i].parse::<f64>().is_ok())?;
     let value: f64 = t[..end].parse().ok()?;
     let scale = match t[end..].to_ascii_lowercase().as_str() {
         "" => 1.0,
@@ -141,11 +186,17 @@ impl PostLayout {
     /// Reads the extractor's flat netlist. `ports` are the labelled ports in the pin order
     /// wanted; every one must be a node of the netlist.
     pub fn read(path: &Path, name: &str, ports: &[String]) -> Result<Self, NetlistError> {
-        let size = fs::metadata(path).map_err(|e| NetlistError(format!("{}: {e}", path.display())))?.len();
+        let size = fs::metadata(path)
+            .map_err(|e| NetlistError(format!("{}: {e}", path.display())))?
+            .len();
         if size > MAX_NETLIST_BYTES {
-            return Err(NetlistError(format!("{} is larger than {MAX_NETLIST_BYTES} bytes", path.display())));
+            return Err(NetlistError(format!(
+                "{} is larger than {MAX_NETLIST_BYTES} bytes",
+                path.display()
+            )));
         }
-        let text = fs::read_to_string(path).map_err(|e| NetlistError(format!("{}: {e}", path.display())))?;
+        let text = fs::read_to_string(path)
+            .map_err(|e| NetlistError(format!("{}: {e}", path.display())))?;
         Self::parse(&text, name, ports)
     }
 
@@ -173,7 +224,16 @@ impl PostLayout {
             if let Some(n) = names.get(node) {
                 return n.clone();
             }
-            let mut safe: String = node.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c.to_ascii_lowercase() } else { '_' }).collect();
+            let mut safe: String = node
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '_' {
+                        c.to_ascii_lowercase()
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
             if safe.is_empty() || safe.starts_with(|c: char| c.is_ascii_digit()) {
                 safe.insert(0, 'n');
             }
@@ -194,9 +254,15 @@ impl PostLayout {
         for card in &cards {
             // The extractor annotates capacitor lines after a semicolon (`; **FLOATING` on
             // internal nodes, whether or not devices connect to them); a comment is not data.
-            let card = if card.starts_with('*') { card.as_str() } else { card.split(';').next().unwrap_or("") };
+            let card = if card.starts_with('*') {
+                card.as_str()
+            } else {
+                card.split(';').next().unwrap_or("")
+            };
             let card = card.trim();
-            let Some(first) = card.chars().next() else { continue };
+            let Some(first) = card.chars().next() else {
+                continue;
+            };
             let tokens: Vec<&str> = card.split_whitespace().collect();
             match first.to_ascii_uppercase() {
                 '*' => {}
@@ -206,12 +272,17 @@ impl PostLayout {
                         return Err(NetlistError(format!("unsupported card: {card}")));
                     }
                     if word == ".option" && card.to_ascii_lowercase().contains("scale") {
-                        return Err(NetlistError(format!("a scale option changes every dimension: {card}")));
+                        return Err(NetlistError(format!(
+                            "a scale option changes every dimension: {card}"
+                        )));
                     }
                 }
                 'X' | 'M' => {
                     // Nodes run up to the model name, the last token before the parameters.
-                    let params = tokens.iter().position(|t| t.contains('=')).unwrap_or(tokens.len());
+                    let params = tokens
+                        .iter()
+                        .position(|t| t.contains('='))
+                        .unwrap_or(tokens.len());
                     if params < 3 {
                         return Err(NetlistError(format!("device without nodes: {card}")));
                     }
@@ -230,18 +301,29 @@ impl PostLayout {
                 }
                 'C' | 'R' => {
                     if tokens.len() != 4 {
-                        return Err(NetlistError(format!("expected two nodes and a value: {card}")));
+                        return Err(NetlistError(format!(
+                            "expected two nodes and a value: {card}"
+                        )));
                     }
-                    let value = spice_number(tokens[3]).ok_or_else(|| NetlistError(format!("value not understood: {card}")))?;
+                    let value = spice_number(tokens[3])
+                        .ok_or_else(|| NetlistError(format!("value not understood: {card}")))?;
                     if first.eq_ignore_ascii_case(&'R') {
-                        return Err(NetlistError(format!("resistors are not expected in this extraction: {card}")));
+                        return Err(NetlistError(format!(
+                            "resistors are not expected in this extraction: {card}"
+                        )));
                     }
                     if value == 0.0 {
                         continue;
                     }
                     seen.insert(tokens[1].to_string());
                     seen.insert(tokens[2].to_string());
-                    lines.push(format!("{} {} {} {}", tokens[0], rename(tokens[1]), rename(tokens[2]), tokens[3]));
+                    lines.push(format!(
+                        "{} {} {} {}",
+                        tokens[0],
+                        rename(tokens[1]),
+                        rename(tokens[2]),
+                        tokens[3]
+                    ));
                     capacitors += 1;
                     capacitance_f += value;
                 }
@@ -253,20 +335,35 @@ impl PostLayout {
         }
         for port in ports {
             if !seen.contains(port) {
-                return Err(NetlistError(format!("port {port} is not a node of the netlist")));
+                return Err(NetlistError(format!(
+                    "port {port} is not a node of the netlist"
+                )));
             }
         }
-        Ok(Self { name: name.to_string(), pins, lines, devices, capacitors, capacitance_f })
+        Ok(Self {
+            name: name.to_string(),
+            pins,
+            lines,
+            devices,
+            capacitors,
+            capacitance_f,
+        })
     }
 
     /// The node of a port.
     pub fn node(&self, port: &str) -> Option<&str> {
-        self.pins.iter().find(|(p, _)| p == port).map(|(_, n)| n.as_str())
+        self.pins
+            .iter()
+            .find(|(p, _)| p == port)
+            .map(|(_, n)| n.as_str())
     }
 
     /// The subcircuit as SPICE text.
     pub fn to_spice(&self) -> String {
-        let mut s = format!("* {}: extracted from the layout, {} devices, {} capacitors\n", self.name, self.devices, self.capacitors);
+        let mut s = format!(
+            "* {}: extracted from the layout, {} devices, {} capacitors\n",
+            self.name, self.devices, self.capacitors
+        );
         s.push_str(&format!(".subckt {}", self.name));
         for (i, (_, node)) in self.pins.iter().enumerate() {
             if i % 8 == 0 {
@@ -293,7 +390,10 @@ impl PostLayout {
         let before = out.lines.len();
         out.lines.retain(|line| {
             let tokens: Vec<&str> = line.split_whitespace().collect();
-            let params = tokens.iter().position(|t| t.contains('=')).unwrap_or(tokens.len());
+            let params = tokens
+                .iter()
+                .position(|t| t.contains('='))
+                .unwrap_or(tokens.len());
             let is_device = tokens[0].starts_with(['X', 'x', 'M', 'm']) && params >= 6;
             // A four-terminal device: drain, gate, source, body.
             !(is_device && tokens[params - 1] == model && (tokens[1] == node || tokens[3] == node))
@@ -319,7 +419,10 @@ X3 OUT a_1_2# VDD VDD sg13_lv_pmos ad=0.1p pd=1u as=0.1p ps=1u w=1.12u l=0.13u\n
 C0 OUT VSS 1.5f ; **FLOATING\nC1 a_1_2# IN[0] 0\nC2 a_1_2! OUT 0.25f\n.end\n";
 
     fn ports() -> Vec<String> {
-        ["VDD", "VSS", "IN[0]", "OUT"].iter().map(|s| s.to_string()).collect()
+        ["VDD", "VSS", "IN[0]", "OUT"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
     }
 
     #[test]
@@ -331,9 +434,17 @@ C0 OUT VSS 1.5f ; **FLOATING\nC1 a_1_2# IN[0] 0\nC2 a_1_2! OUT 0.25f\n.end\n";
         assert_eq!(p.node("IN[0]"), Some("in_0_"));
         // `a_1_2#` and `a_1_2!` both map to `a_1_2_`; the second gets a suffix.
         let text = p.to_spice();
-        assert!(text.contains("X2 out a_1_2_ vss vss sg13_lv_nmos ad=0.1p pd=1u as=0.1p ps=1u w=0.74u l=0.13u"), "{text}");
+        assert!(
+            text.contains(
+                "X2 out a_1_2_ vss vss sg13_lv_nmos ad=0.1p pd=1u as=0.1p ps=1u w=0.74u l=0.13u"
+            ),
+            "{text}"
+        );
         assert!(text.contains("C2 a_1_2___2 out 0.25f"), "{text}");
-        assert!(text.contains(".subckt buf\n+ vdd vss in_0_ out\n"), "{text}");
+        assert!(
+            text.contains(".subckt buf\n+ vdd vss in_0_ out\n"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -358,7 +469,9 @@ C0 OUT VSS 1.5f ; **FLOATING\nC1 a_1_2# IN[0] 0\nC2 a_1_2! OUT 0.25f\n.end\n";
 
     #[test]
     fn numbers_with_suffixes() {
-        let close = |text: &str, want: f64| spice_number(text).is_some_and(|v| (v - want).abs() <= want.abs() * 1e-12);
+        let close = |text: &str, want: f64| {
+            spice_number(text).is_some_and(|v| (v - want).abs() <= want.abs() * 1e-12)
+        };
         assert!(close("1.5f", 1.5e-15));
         assert_eq!(spice_number("0"), Some(0.0));
         assert!(close("2e-3", 2e-3));

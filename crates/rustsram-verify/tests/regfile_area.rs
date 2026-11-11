@@ -32,7 +32,11 @@ fn compiled_register_files_are_smaller_than_synthesised_rtl() {
     let mut files: Vec<PathBuf> = std::fs::read_dir(root.join("specs"))
         .unwrap()
         .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|e| e == "toml") && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("rf_")))
+        .filter(|p| {
+            p.extension().is_some_and(|e| e == "toml")
+                && p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with("rf_"))
+        })
         .collect();
     files.sort();
     let mut rows = Vec::new();
@@ -40,9 +44,19 @@ fn compiled_register_files_are_smaller_than_synthesised_rtl() {
     for file in &files {
         let spec = MemorySpec::from_file(file).unwrap();
         let rf = regfile::build(&spec, &tech, RegfileOptions::default()).unwrap();
-        let m = implement(rf, &tech, &cells, &PhysicalOptions::default()).unwrap_or_else(|e| panic!("{}: {e}", spec.name));
+        let m = implement(rf, &tech, &cells, &PhysicalOptions::default())
+            .unwrap_or_else(|e| panic!("{}: {e}", spec.name));
         let (outline, cell_area) = area::macro_area(&m, &tech, &cells).unwrap();
-        let synth = area::synthesize(&spec, &m.design, &tech, &pdk, &rustsys, &base.join(&spec.name), 4).unwrap_or_else(|e| panic!("{}: {e}", spec.name));
+        let synth = area::synthesize(
+            &spec,
+            &m.design,
+            &tech,
+            &pdk,
+            &rustsys,
+            &base.join(&spec.name),
+            4,
+        )
+        .unwrap_or_else(|e| panic!("{}: {e}", spec.name));
         let bits = spec.organisation().bits;
         let claimed = bits >= AREA_CLAIM_BITS;
         if claimed && outline >= synth.cell_area_um2 {
@@ -61,10 +75,15 @@ fn compiled_register_files_are_smaller_than_synthesised_rtl() {
             if claimed { "yes" } else { "no" }
         ));
     }
-    println!("| macro | bits | ports | outline um2 | cells um2 | RustSys cells um2 | cells / RustSys | outline / RustSys | claim |");
+    println!(
+        "| macro | bits | ports | outline um2 | cells um2 | RustSys cells um2 | cells / RustSys | outline / RustSys | claim |"
+    );
     println!("|---|---|---|---|---|---|---|---|---|");
     for row in &rows {
         println!("{row}");
     }
-    assert!(failures.is_empty(), "outline not smaller than the synthesised cells: {failures:?}");
+    assert!(
+        failures.is_empty(),
+        "outline not smaller than the synthesised cells: {failures:?}"
+    );
 }

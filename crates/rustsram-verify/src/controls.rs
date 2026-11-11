@@ -51,17 +51,28 @@ pub fn inject(m: &Macro, tech: &Tech, defect: Defect) -> Option<Library> {
     match defect {
         Defect::Spacing => {
             // The longest signal wire above the pin layer, copied sideways.
-            let w = m.wires.iter().filter(|w| w.layer >= 1 && signal(w.net)).max_by_key(|w| w.rect.width().max(w.rect.height()))?;
+            let w = m
+                .wires
+                .iter()
+                .filter(|w| w.layer >= 1 && signal(w.net))
+                .max_by_key(|w| w.rect.width().max(w.rect.height()))?;
             let layer = &tech.routing[w.layer];
             let shift = layer.width + layer.space / 2;
-            let copy = if layer.dir == Dir::Vertical { w.rect.shifted(shift, 0) } else { w.rect.shifted(0, shift) };
+            let copy = if layer.dir == Dir::Vertical {
+                w.rect.shifted(shift, 0)
+            } else {
+                w.rect.shifted(0, shift)
+            };
             layout.cell_mut(m.top).rect(tech.drawing(&layer.name), copy);
         }
         Defect::Open => {
             let cut = m.cuts.iter().find(|c| signal(c.net))?;
             let layer = tech.drawing(&tech.vias[cut.via].name);
             let top = layout.cell_mut(m.top);
-            let at = top.shapes.iter().position(|s| s.layer == layer && s.geometry == Geometry::Rect(cut.rect))?;
+            let at = top
+                .shapes
+                .iter()
+                .position(|s| s.layer == layer && s.geometry == Geometry::Rect(cut.rect))?;
             top.shapes.remove(at);
         }
         Defect::Short => {
@@ -70,15 +81,35 @@ pub fn inject(m: &Macro, tech: &Tech, defect: Defect) -> Option<Library> {
             let mut found = None;
             'search: for (index, layer) in tech.routing.iter().enumerate().skip(1) {
                 let vertical = layer.dir == Dir::Vertical;
-                let pitch = if vertical { tech.grid.pitch_x } else { tech.grid.pitch_y };
-                let mut wires: Vec<_> = m.wires.iter().filter(|w| w.layer == index && signal(w.net)).collect();
-                wires.sort_by_key(|w| if vertical { (w.rect.x0, w.rect.y0) } else { (w.rect.y0, w.rect.x0) });
+                let pitch = if vertical {
+                    tech.grid.pitch_x
+                } else {
+                    tech.grid.pitch_y
+                };
+                let mut wires: Vec<_> = m
+                    .wires
+                    .iter()
+                    .filter(|w| w.layer == index && signal(w.net))
+                    .collect();
+                wires.sort_by_key(|w| {
+                    if vertical {
+                        (w.rect.x0, w.rect.y0)
+                    } else {
+                        (w.rect.y0, w.rect.x0)
+                    }
+                });
                 for (i, a) in wires.iter().enumerate() {
                     for b in &wires[i + 1..] {
                         let (gap_across, overlap) = if vertical {
-                            (b.rect.x0 - a.rect.x1, a.rect.y1.min(b.rect.y1) - a.rect.y0.max(b.rect.y0))
+                            (
+                                b.rect.x0 - a.rect.x1,
+                                a.rect.y1.min(b.rect.y1) - a.rect.y0.max(b.rect.y0),
+                            )
                         } else {
-                            (b.rect.y0 - a.rect.y1, a.rect.x1.min(b.rect.x1) - a.rect.x0.max(b.rect.x0))
+                            (
+                                b.rect.y0 - a.rect.y1,
+                                a.rect.x1.min(b.rect.x1) - a.rect.x0.max(b.rect.x0),
+                            )
                         };
                         if gap_across > 2 * pitch {
                             break;
@@ -103,7 +134,12 @@ pub fn inject(m: &Macro, tech: &Tech, defect: Defect) -> Option<Library> {
         Defect::MinArea => {
             // A square of the wire width, left of the macro where it touches nothing.
             let layer = tech.routing.get(1)?;
-            let at = Rect::new(-4 * layer.width, 4 * layer.width, -3 * layer.width, 5 * layer.width);
+            let at = Rect::new(
+                -4 * layer.width,
+                4 * layer.width,
+                -3 * layer.width,
+                5 * layer.width,
+            );
             if (at.area() as i64) >= layer.min_area {
                 return None;
             }
@@ -115,25 +151,49 @@ pub fn inject(m: &Macro, tech: &Tech, defect: Defect) -> Option<Library> {
             // plate on a lower layer would not do: the pin's own route may reach its gates
             // only through a higher layer, and metal that is not yet connected to a gate
             // when it is etched collects no charge for it.
-            let port = m.design.ports.iter().find(|p| p.dir == PortDir::Input && p.kind == PortKind::Signal)?;
+            let port = m
+                .design
+                .ports
+                .iter()
+                .find(|p| p.dir == PortDir::Input && p.kind == PortKind::Signal)?;
             let pin = m.pins.iter().find(|p| p.name == port.name)?;
             let stub = pin.rects.first()?;
             let (index, layer) = tech.routing_layer(&pin.layer)?;
             let um = tech.dbu_per_um;
             let centre = stub.center().x;
             let top = layout.cell_mut(m.top);
-            top.rect(tech.drawing(&layer.name), Rect::new(stub.x0, -2 * um, stub.x1, stub.y0));
+            top.rect(
+                tech.drawing(&layer.name),
+                Rect::new(stub.x0, -2 * um, stub.x1, stub.y0),
+            );
             for i in index..tech.routing.len() - 1 {
                 let via = tech.via_above(i)?;
-                top.rect(tech.drawing(&via.name), Rect::centered(centre, -um, via.size / 2, via.size / 2));
-                top.rect(tech.drawing(&tech.routing[i + 1].name), Rect::centered(centre, -um, via.size, via.size));
+                top.rect(
+                    tech.drawing(&via.name),
+                    Rect::centered(centre, -um, via.size / 2, via.size / 2),
+                );
+                top.rect(
+                    tech.drawing(&tech.routing[i + 1].name),
+                    Rect::centered(centre, -um, via.size, via.size),
+                );
             }
             let highest = tech.routing.last()?;
-            top.rect(tech.drawing(&highest.name), Rect::new(centre - 30 * um, -62 * um, centre + 30 * um, -um));
+            top.rect(
+                tech.drawing(&highest.name),
+                Rect::new(centre - 30 * um, -62 * um, centre + 30 * um, -um),
+            );
         }
         Defect::Density => {
-            let layer = &tech.routing[m.wires.iter().map(|w| w.layer).max()?.min(tech.routing.len() - 1)];
-            layout.cell_mut(m.top).rect(tech.drawing(&layer.name), Rect::new(0, 0, m.floorplan.width, m.floorplan.height));
+            let layer = &tech.routing[m
+                .wires
+                .iter()
+                .map(|w| w.layer)
+                .max()?
+                .min(tech.routing.len() - 1)];
+            layout.cell_mut(m.top).rect(
+                tech.drawing(&layer.name),
+                Rect::new(0, 0, m.floorplan.width, m.floorplan.height),
+            );
         }
     }
     Some(layout)

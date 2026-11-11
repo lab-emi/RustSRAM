@@ -125,8 +125,15 @@ pub struct Manifest {
 }
 
 /// The checks a release needs, in the order they are reported.
-pub const RELEASE_CHECKS: &[&str] =
-    &["drc_main", "drc_maximal", "drc_antenna", "drc_density", "lvs", "simulation", "model_agreement"];
+pub const RELEASE_CHECKS: &[&str] = &[
+    "drc_main",
+    "drc_maximal",
+    "drc_antenna",
+    "drc_density",
+    "lvs",
+    "simulation",
+    "model_agreement",
+];
 
 impl Manifest {
     /// A manifest with no views and no verdicts yet.
@@ -160,9 +167,9 @@ impl Manifest {
                 Some(c) if c.status != CheckStatus::Passed => {
                     out.push(format!("{name}: {:?} ({})", c.status, c.summary).to_lowercase())
                 }
-                Some(c) if c.control_rejected != Some(true) => {
-                    out.push(format!("{name}: no defect control was rejected by this check"))
-                }
+                Some(c) if c.control_rejected != Some(true) => out.push(format!(
+                    "{name}: no defect control was rejected by this check"
+                )),
                 Some(_) => {}
             }
         }
@@ -211,7 +218,11 @@ mod tests {
     fn a_fresh_manifest_is_not_a_release() {
         let m = manifest();
         assert_eq!(m.release_blockers().len(), RELEASE_CHECKS.len());
-        assert!(m.checks.values().all(|c| c.status == CheckStatus::Unverified));
+        assert!(
+            m.checks
+                .values()
+                .all(|c| c.status == CheckStatus::Unverified)
+        );
         assert_eq!(Manifest::from_json(&m.to_json()).unwrap(), m);
     }
 

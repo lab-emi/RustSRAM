@@ -87,7 +87,10 @@ pub struct Units {
 pub fn read_file(path: &Path, budget_bytes: u64) -> Result<(Library, Units), GdsError> {
     let size = fs::metadata(path)?.len();
     if size > budget_bytes {
-        return Err(GdsError::Budget { size, budget: budget_bytes });
+        return Err(GdsError::Budget {
+            size,
+            budget: budget_bytes,
+        });
     }
     read(&fs::read(path)?)
 }
@@ -95,14 +98,20 @@ pub fn read_file(path: &Path, budget_bytes: u64) -> Result<(Library, Units), Gds
 /// Parses a GDSII stream.
 pub fn read(data: &[u8]) -> Result<(Library, Units), GdsError> {
     let mut lib = Library::new("");
-    let mut units = Units { user_per_dbu: 1e-3, meters_per_dbu: 1e-9 };
+    let mut units = Units {
+        user_per_dbu: 1e-3,
+        meters_per_dbu: 1e-9,
+    };
     // Placements name their targets; resolve after all structures are known.
     let mut pending: Vec<(CellId, Vec<(String, Trans, Option<Array>)>)> = Vec::new();
     let mut pos = 0usize;
     let mut cell: Option<Cell> = None;
     let mut refs: Vec<(String, Trans, Option<Array>)> = Vec::new();
     let mut element: Option<Element> = None;
-    let bad = |offset: usize, message: &str| GdsError::Format { offset, message: message.into() };
+    let bad = |offset: usize, message: &str| GdsError::Format {
+        offset,
+        message: message.into(),
+    };
     loop {
         if pos + 4 > data.len() {
             return Err(bad(pos, "stream ends without ENDLIB"));
@@ -122,7 +131,10 @@ pub fn read(data: &[u8]) -> Result<(Library, Units), GdsError> {
                 if body.len() != 16 {
                     return Err(bad(at, "UNITS needs two 8-byte reals"));
                 }
-                units = Units { user_per_dbu: real8(&body[0..8]), meters_per_dbu: real8(&body[8..16]) };
+                units = Units {
+                    user_per_dbu: real8(&body[0..8]),
+                    meters_per_dbu: real8(&body[8..16]),
+                };
             }
             BGNSTR => cell = Some(Cell::default()),
             STRNAME => match cell.as_mut() {
@@ -130,7 +142,9 @@ pub fn read(data: &[u8]) -> Result<(Library, Units), GdsError> {
                 None => return Err(bad(at, "STRNAME outside a structure")),
             },
             ENDSTR => {
-                let c = cell.take().ok_or_else(|| bad(at, "ENDSTR outside a structure"))?;
+                let c = cell
+                    .take()
+                    .ok_or_else(|| bad(at, "ENDSTR outside a structure"))?;
                 let id = lib.add(c);
                 pending.push((id, std::mem::take(&mut refs)));
             }
@@ -141,7 +155,9 @@ pub fn read(data: &[u8]) -> Result<(Library, Units), GdsError> {
                 element = Some(Element::new(rec));
             }
             ENDEL => {
-                let e = element.take().ok_or_else(|| bad(at, "ENDEL without an element"))?;
+                let e = element
+                    .take()
+                    .ok_or_else(|| bad(at, "ENDEL without an element"))?;
                 let c = cell.as_mut().expect("element implies structure");
                 e.finish(c, &mut refs).map_err(|m| bad(at, &m))?;
             }
@@ -156,7 +172,11 @@ pub fn read(data: &[u8]) -> Result<(Library, Units), GdsError> {
     for (id, list) in pending {
         for (name, trans, array) in list {
             let target = lib.id(&name).ok_or(GdsError::Undefined(name))?;
-            lib.cell_mut(id).insts.push(Inst { cell: target, trans, array });
+            lib.cell_mut(id).insts.push(Inst {
+                cell: target,
+                trans,
+                array,
+            });
         }
     }
     Ok((lib, units))
@@ -199,7 +219,9 @@ impl Element {
 
     fn record(&mut self, rec: u8, body: &[u8]) -> Result<(), String> {
         let int2 = |b: &[u8]| -> Result<i16, String> {
-            b.get(0..2).map(|s| i16::from_be_bytes([s[0], s[1]])).ok_or("short record".to_string())
+            b.get(0..2)
+                .map(|s| i16::from_be_bytes([s[0], s[1]]))
+                .ok_or("short record".to_string())
         };
         match rec {
             LAYER => self.layer = int2(body)? as u16,
@@ -244,9 +266,15 @@ impl Element {
         }
         let quarter = self.angle / 90.0;
         if (quarter - quarter.round()).abs() > 1e-9 {
-            return Err(format!("angle {} is not a multiple of 90 degrees", self.angle));
+            return Err(format!(
+                "angle {} is not a multiple of 90 degrees",
+                self.angle
+            ));
         }
-        Ok(Orient::from_gds(self.mirror, (quarter.round() as i64).rem_euclid(4) as u8))
+        Ok(Orient::from_gds(
+            self.mirror,
+            (quarter.round() as i64).rem_euclid(4) as u8,
+        ))
     }
 
     fn finish(
@@ -284,11 +312,19 @@ impl Element {
             }
             TEXT => {
                 let at = *self.xy.first().ok_or("text without a position")?;
-                cell.labels.push(Label { layer, text: self.text, at });
+                cell.labels.push(Label {
+                    layer,
+                    text: self.text,
+                    at,
+                });
             }
             SREF => {
                 let at = *self.xy.first().ok_or("SREF without a position")?;
-                refs.push((self.sname.clone(), Trans::new(self.orient()?, at.x, at.y), None));
+                refs.push((
+                    self.sname.clone(),
+                    Trans::new(self.orient()?, at.x, at.y),
+                    None,
+                ));
             }
             AREF => {
                 if self.xy.len() != 3 || self.cols == 0 || self.rows == 0 {
@@ -296,7 +332,11 @@ impl Element {
                 }
                 let (o, c, r) = (self.xy[0], self.xy[1], self.xy[2]);
                 let (cols, rows) = (self.cols as Dbu, self.rows as Dbu);
-                if (c.x - o.x) % cols != 0 || (c.y - o.y) % cols != 0 || (r.x - o.x) % rows != 0 || (r.y - o.y) % rows != 0 {
+                if (c.x - o.x) % cols != 0
+                    || (c.y - o.y) % cols != 0
+                    || (r.x - o.x) % rows != 0
+                    || (r.y - o.y) % rows != 0
+                {
                     return Err("AREF pitch is not an integer number of database units".into());
                 }
                 let array = Array {
@@ -305,7 +345,11 @@ impl Element {
                     col_step: Point::new((c.x - o.x) / cols, (c.y - o.y) / cols),
                     row_step: Point::new((r.x - o.x) / rows, (r.y - o.y) / rows),
                 };
-                refs.push((self.sname.clone(), Trans::new(self.orient()?, o.x, o.y), Some(array)));
+                refs.push((
+                    self.sname.clone(),
+                    Trans::new(self.orient()?, o.x, o.y),
+                    Some(array),
+                ));
             }
             _ => {} // NODE elements carry no mask geometry
         }
@@ -434,13 +478,21 @@ impl Writer {
 /// Serialises a library, children before parents, with a fixed timestamp so that equal
 /// libraries give equal bytes.
 pub fn write(lib: &Library, units: Units) -> Result<Vec<u8>, GdsError> {
-    let order =
-        lib.children_first().ok_or_else(|| GdsError::Write("cell hierarchy has a cycle".into()))?;
+    let order = lib
+        .children_first()
+        .ok_or_else(|| GdsError::Write("cell hierarchy has a cycle".into()))?;
     let mut w = Writer { out: Vec::new() };
     let stamp = [1970i16, 1, 1, 0, 0, 0, 1970, 1, 1, 0, 0, 0];
     w.int2(HEADER, &[600]);
     w.int2(BGNLIB, &stamp);
-    w.text(LIBNAME, if lib.name.is_empty() { "LIB" } else { &lib.name });
+    w.text(
+        LIBNAME,
+        if lib.name.is_empty() {
+            "LIB"
+        } else {
+            &lib.name
+        },
+    );
     let mut u = Vec::new();
     u.extend_from_slice(&to_real8(units.user_per_dbu));
     u.extend_from_slice(&to_real8(units.meters_per_dbu));
@@ -472,7 +524,11 @@ pub fn write(lib: &Library, units: Units) -> Result<Vec<u8>, GdsError> {
                     closed.push(pts[0]);
                     w.xy(&closed)?;
                 }
-                Geometry::Path { points, width, pathtype } => {
+                Geometry::Path {
+                    points,
+                    width,
+                    pathtype,
+                } => {
                     w.none(PATH);
                     w.int2(LAYER, &[layer as i16]);
                     w.int2(DATATYPE, &[datatype as i16]);
@@ -508,8 +564,14 @@ pub fn write(lib: &Library, units: Units) -> Result<Vec<u8>, GdsError> {
                     let o = Point::new(inst.trans.dx, inst.trans.dy);
                     w.xy(&[
                         o,
-                        Point::new(o.x + a.col_step.x * a.cols as Dbu, o.y + a.col_step.y * a.cols as Dbu),
-                        Point::new(o.x + a.row_step.x * a.rows as Dbu, o.y + a.row_step.y * a.rows as Dbu),
+                        Point::new(
+                            o.x + a.col_step.x * a.cols as Dbu,
+                            o.y + a.col_step.y * a.cols as Dbu,
+                        ),
+                        Point::new(
+                            o.x + a.row_step.x * a.rows as Dbu,
+                            o.y + a.row_step.y * a.rows as Dbu,
+                        ),
                     ])?;
                 }
             }
@@ -569,7 +631,10 @@ mod tests {
             }),
         });
         lib.add(top);
-        let units = Units { user_per_dbu: 1e-3, meters_per_dbu: 1e-9 };
+        let units = Units {
+            user_per_dbu: 1e-3,
+            meters_per_dbu: 1e-9,
+        };
         let bytes = write(&lib, units).unwrap();
         let (back, back_units) = read(&bytes).unwrap();
         assert_eq!(back.name, "demo");
@@ -583,13 +648,24 @@ mod tests {
                 assert_eq!((x.trans, x.array), (y.trans, y.array));
             }
         }
-        assert_eq!(write(&back, units).unwrap(), bytes, "writing is deterministic");
+        assert_eq!(
+            write(&back, units).unwrap(),
+            bytes,
+            "writing is deterministic"
+        );
     }
 
     #[test]
     fn truncated_stream_is_an_error() {
         let lib = Library::new("x");
-        let bytes = write(&lib, Units { user_per_dbu: 1e-3, meters_per_dbu: 1e-9 }).unwrap();
+        let bytes = write(
+            &lib,
+            Units {
+                user_per_dbu: 1e-3,
+                meters_per_dbu: 1e-9,
+            },
+        )
+        .unwrap();
         assert!(read(&bytes[..bytes.len() - 4]).is_err());
     }
 }

@@ -74,7 +74,11 @@ pub struct SramOptions {
 
 impl Default for SramOptions {
     fn default() -> Self {
-        Self { decode_delay_cells: 1, done_delay_cells: 0, precharge_guard_cells: 1 }
+        Self {
+            decode_delay_cells: 1,
+            done_delay_cells: 0,
+            precharge_guard_cells: 1,
+        }
     }
 }
 
@@ -98,7 +102,13 @@ impl Spread {
 
 impl Builder<'_> {
     /// Distributes `src` to `sinks_per_bit` sinks in each of `slices` bit slices.
-    fn spread(&mut self, name: &str, src: NetId, slices: u32, sinks_per_bit: usize) -> Result<Spread, GenError> {
+    fn spread(
+        &mut self,
+        name: &str,
+        src: NetId,
+        slices: u32,
+        sinks_per_bit: usize,
+    ) -> Result<Spread, GenError> {
         let bits_per_cluster = (LEAF_SINKS / sinks_per_bit.max(1)).clamp(1, 16) as u32;
         let mut groups = Vec::new();
         let mut first = 0;
@@ -107,11 +117,19 @@ impl Builder<'_> {
             groups.push((Zone::Column { bit: first }, bits as usize * sinks_per_bit));
             first += bits;
         }
-        Ok(Spread { fans: self.tree(name, src, &groups, false)?, bits_per_cluster })
+        Ok(Spread {
+            fans: self.tree(name, src, &groups, false)?,
+            bits_per_cluster,
+        })
     }
 
     /// OR of 1 to 16 inputs. Returns the output and whether it is active low.
-    fn or_reduce(&mut self, zone: Zone, name: &str, inputs: &[NetId]) -> Result<(NetId, bool), GenError> {
+    fn or_reduce(
+        &mut self,
+        zone: Zone,
+        name: &str,
+        inputs: &[NetId],
+    ) -> Result<(NetId, bool), GenError> {
         match inputs.len() {
             0 => Err(GenError::Internal("or of no inputs".into())),
             1 => Ok((inputs[0], false)),
@@ -130,7 +148,13 @@ impl Builder<'_> {
     /// "Every input is true" over any number of inputs of one polarity, as a tree of
     /// four-input gates. `zones[i]` is where input `i` comes from; the first level sits
     /// there, the rest in `top`. Returns the output and whether it is active low.
-    fn all_true(&mut self, top: Zone, name: &str, inputs: &[(NetId, Zone)], mut active_low: bool) -> Result<(NetId, bool), GenError> {
+    fn all_true(
+        &mut self,
+        top: Zone,
+        name: &str,
+        inputs: &[(NetId, Zone)],
+        mut active_low: bool,
+    ) -> Result<(NetId, bool), GenError> {
         let mut level: Vec<(NetId, Zone)> = inputs.to_vec();
         let mut depth = 0;
         while level.len() > 1 {
@@ -140,7 +164,11 @@ impl Builder<'_> {
                 let zone = if depth == 0 { chunk[0].1 } else { top };
                 let gate = format!("{name}_l{depth}_{i}");
                 // Active-low inputs: all true when all are low, a NOR. Otherwise a NAND.
-                let out = if active_low { self.nor(zone, &gate, &nets)? } else { self.nand(zone, &gate, &nets)? };
+                let out = if active_low {
+                    self.nor(zone, &gate, &nets)?
+                } else {
+                    self.nand(zone, &gate, &nets)?
+                };
                 next.push((out, zone));
             }
             active_low = !active_low;
@@ -153,7 +181,14 @@ impl Builder<'_> {
     /// One-hot decode of `addr` in groups of up to three bits; lines are active high.
     /// `enable_b`, when given, is an active-low enable folded into group 0. `uses[g]` is the
     /// number of sinks of every line of group `g`.
-    fn decode_groups(&mut self, zone: Zone, tag: &str, addr: &[NetId], enable_b: Option<NetId>, uses: &[usize]) -> Result<Vec<Vec<Fan>>, GenError> {
+    fn decode_groups(
+        &mut self,
+        zone: Zone,
+        tag: &str,
+        addr: &[NetId],
+        enable_b: Option<NetId>,
+        uses: &[usize],
+    ) -> Result<Vec<Vec<Fan>>, GenError> {
         let mut bar = Vec::with_capacity(addr.len());
         for (i, a) in addr.iter().enumerate() {
             bar.push(self.inv(zone, &format!("{tag}_ab{i}"), *a)?);
@@ -166,13 +201,31 @@ impl Builder<'_> {
         for size in &sizes {
             for j in 0..*size {
                 let sinks = 1usize << (size - 1);
-                true_fans.push(self.fan(zone, &format!("{tag}_at{}", first + j), addr[first + j], sinks, false)?);
-                bar_fans.push(self.fan(zone, &format!("{tag}_af{}", first + j), bar[first + j], sinks, false)?);
+                true_fans.push(self.fan(
+                    zone,
+                    &format!("{tag}_at{}", first + j),
+                    addr[first + j],
+                    sinks,
+                    false,
+                )?);
+                bar_fans.push(self.fan(
+                    zone,
+                    &format!("{tag}_af{}", first + j),
+                    bar[first + j],
+                    sinks,
+                    false,
+                )?);
             }
             first += size;
         }
         let mut enable = match enable_b {
-            Some(net) => Some(self.fan(zone, &format!("{tag}_en"), net, 1usize << sizes.first().copied().unwrap_or(0), false)?),
+            Some(net) => Some(self.fan(
+                zone,
+                &format!("{tag}_en"),
+                net,
+                1usize << sizes.first().copied().unwrap_or(0),
+                false,
+            )?),
             None => None,
         };
         let mut groups = Vec::new();
@@ -181,7 +234,15 @@ impl Builder<'_> {
             let mut lines = Vec::new();
             for v in 0..(1usize << size) {
                 // A NOR of the complements of the wanted literals is their AND.
-                let mut ins: Vec<NetId> = (0..*size).map(|j| if (v >> j) & 1 == 1 { bar_fans[first + j].take() } else { true_fans[first + j].take() }).collect();
+                let mut ins: Vec<NetId> = (0..*size)
+                    .map(|j| {
+                        if (v >> j) & 1 == 1 {
+                            bar_fans[first + j].take()
+                        } else {
+                            true_fans[first + j].take()
+                        }
+                    })
+                    .collect();
                 if g == 0 {
                     if let Some(fan) = enable.as_mut() {
                         ins.push(fan.take());
@@ -204,7 +265,9 @@ fn group_sizes(bits: usize) -> Vec<usize> {
         return Vec::new();
     }
     let groups = bits.div_ceil(3);
-    (0..groups).map(|g| bits / groups + usize::from(g < bits % groups)).collect()
+    (0..groups)
+        .map(|g| bits / groups + usize::from(g < bits % groups))
+        .collect()
 }
 
 /// Builds the netlist of an SRAM.
@@ -214,40 +277,76 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: SramOptions) -> Result<Sra
         return Err(GenError::Spec(format!("{}: not an SRAM", spec.name)));
     }
     if spec.ports != Ports::Rw1 {
-        return Err(GenError::Spec(format!("{}: port configuration {} is not implemented for SRAM yet", spec.name, spec.ports)));
+        return Err(GenError::Spec(format!(
+            "{}: port configuration {} is not implemented for SRAM yet",
+            spec.name, spec.ports
+        )));
     }
     if spec.registered_read {
-        return Err(GenError::Spec(format!("{}: the read data of an SRAM is held by its sense latches; registered_read is not an option", spec.name)));
+        return Err(GenError::Spec(format!(
+            "{}: the read data of an SRAM is held by its sense latches; registered_read is not an option",
+            spec.name
+        )));
     }
-    let kit = tech.bitcell_kit.as_ref().ok_or_else(|| GenError::Tech(format!("{}: no bitcell kit is described", tech.name)))?;
+    let kit = tech
+        .bitcell_kit
+        .as_ref()
+        .ok_or_else(|| GenError::Tech(format!("{}: no bitcell kit is described", tech.name)))?;
     let org = spec.organisation();
     let (width, mux, rows) = (spec.width, spec.column_mux, org.rows);
     let columns = width * mux;
     let reference_columns = kit.block_columns;
     if rows % kit.block_rows != 0 {
-        return Err(GenError::Spec(format!("{}: {rows} rows (words / column_mux) is not a multiple of the {} rows of a bitcell block", spec.name, kit.block_rows)));
+        return Err(GenError::Spec(format!(
+            "{}: {rows} rows (words / column_mux) is not a multiple of the {} rows of a bitcell block",
+            spec.name, kit.block_rows
+        )));
     }
     if columns % kit.block_columns != 0 {
-        return Err(GenError::Spec(format!("{}: {columns} columns is not a multiple of the {} columns of a bitcell block", spec.name, kit.block_columns)));
+        return Err(GenError::Spec(format!(
+            "{}: {columns} columns is not a multiple of the {} columns of a bitcell block",
+            spec.name, kit.block_columns
+        )));
     }
     let col_bits = org.col_addr_bits as usize;
     let row_bits = org.row_addr_bits as usize;
     let masked = spec.write_mask != WriteMask::None;
     let granule = spec.write_mask.granule(width);
     let mask_groups = width / granule;
-    let mut b = Builder { d: Design::new(&spec.name, &tech.stdcells.power, &tech.stdcells.ground), tech };
+    let mut b = Builder {
+        d: Design::new(&spec.name, &tech.stdcells.power, &tech.stdcells.ground),
+        tech,
+    };
     let corner = Zone::Corner;
     let column = |bit: u32| Zone::Column { bit };
     let slices = width + 1; // The reference columns are the slice after the last bit.
 
     // ---- ports -----------------------------------------------------------------------------
-    let clk = b.d.port("CLK", PortDir::Input, PortKind::Clock, PinHint::Corner);
-    let ce = spec.chip_enable.then(|| b.d.port("CE", PortDir::Input, PortKind::Signal, PinHint::Corner));
-    let we = b.d.port("WE", PortDir::Input, PortKind::Signal, PinHint::Corner);
-    let addr: Vec<NetId> = (0..org.addr_bits).map(|i| b.d.bus_port("ADDR", i, PortDir::Input, PinHint::Corner)).collect();
-    let din: Vec<NetId> = (0..width).map(|i| b.d.bus_port("DIN", i, PortDir::Input, PinHint::Bit(i))).collect();
-    let mask: Vec<NetId> = if masked { (0..mask_groups).map(|g| b.d.bus_port("MASK", g, PortDir::Input, PinHint::Bit(g * granule))).collect() } else { Vec::new() };
-    let dout: Vec<NetId> = (0..width).map(|i| b.d.bus_port("DOUT", i, PortDir::Output, PinHint::Bit(i))).collect();
+    let clk =
+        b.d.port("CLK", PortDir::Input, PortKind::Clock, PinHint::Corner);
+    let ce = spec.chip_enable.then(|| {
+        b.d.port("CE", PortDir::Input, PortKind::Signal, PinHint::Corner)
+    });
+    let we =
+        b.d.port("WE", PortDir::Input, PortKind::Signal, PinHint::Corner);
+    let addr: Vec<NetId> = (0..org.addr_bits)
+        .map(|i| b.d.bus_port("ADDR", i, PortDir::Input, PinHint::Corner))
+        .collect();
+    let din: Vec<NetId> = (0..width)
+        .map(|i| b.d.bus_port("DIN", i, PortDir::Input, PinHint::Bit(i)))
+        .collect();
+    let mask: Vec<NetId> = if masked {
+        (0..mask_groups)
+            .map(|g| {
+                b.d.bus_port("MASK", g, PortDir::Input, PinHint::Bit(g * granule))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let dout: Vec<NetId> = (0..width)
+        .map(|i| b.d.bus_port("DOUT", i, PortDir::Output, PinHint::Bit(i)))
+        .collect();
 
     // ---- clock and registers ------------------------------------------------------------------
     // Leaves: one for the control corner, one per cluster of bit slices.
@@ -258,7 +357,11 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: SramOptions) -> Result<Sra
     let mut first = 0;
     while first < width {
         let bits = bits_per_leaf.min(width - first);
-        let extra = if masked && granule > 1 { (first..first + bits).filter(|i| i % granule == 0).count() } else { 0 };
+        let extra = if masked && granule > 1 {
+            (first..first + bits).filter(|i| i % granule == 0).count()
+        } else {
+            0
+        };
         groups.push((column(first), bits as usize * per_bit_flops + extra));
         first += bits;
     }
@@ -283,17 +386,40 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: SramOptions) -> Result<Sra
             Some(bit) => ties[1 + (bit / bits_per_leaf) as usize],
         }
     };
-    let mut flop = |b: &mut Builder<'_>, zone: Zone, name: &str, d: NetId, bit: Option<u32>, reset: Option<NetId>| -> Result<NetId, GenError> {
+    let mut flop = |b: &mut Builder<'_>,
+                    zone: Zone,
+                    name: &str,
+                    d: NetId,
+                    bit: Option<u32>,
+                    reset: Option<NetId>|
+     -> Result<NetId, GenError> {
         let q = b.d.net(&format!("n_{name}"));
         let clock = clk_of(bit);
-        b.cell("dff", zone, name, &[("d", d), ("clk", clock), ("reset_n", reset.unwrap_or(tie_of(bit))), ("q", q)])?;
+        b.cell(
+            "dff",
+            zone,
+            name,
+            &[
+                ("d", d),
+                ("clk", clock),
+                ("reset_n", reset.unwrap_or(tie_of(bit))),
+                ("q", q),
+            ],
+        )?;
         Ok(q)
     };
 
     // ---- control --------------------------------------------------------------------------------
     // `go` is set at the clock edge and reset by the completion of the access.
     let rstb = b.d.net("n_rstb");
-    let go = flop(&mut b, corner, "go", ce.unwrap_or(ties[0]), None, Some(rstb))?;
+    let go = flop(
+        &mut b,
+        corner,
+        "go",
+        ce.unwrap_or(ties[0]),
+        None,
+        Some(rstb),
+    )?;
     let mut delayed = go;
     for i in 0..options.decode_delay_cells.max(1) {
         delayed = b.gate("delay1", "x", corner, &format!("go_d{i}"), &[delayed])?;
@@ -319,12 +445,24 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: SramOptions) -> Result<Sra
     let mut nrs: Vec<Spread> = Vec::new();
     let col_sizes = group_sizes(col_bits);
     if col_sizes.len() > 2 {
-        return Err(GenError::Spec(format!("{}: column_mux {mux} needs more than two decode groups", spec.name)));
+        return Err(GenError::Spec(format!(
+            "{}: column_mux {mux} needs more than two decode groups",
+            spec.name
+        )));
     }
     if mux > 1 {
         // A line of the only group is a select line; with two groups a select line is the
         // AND of one line of each.
-        let uses: Vec<usize> = col_sizes.iter().map(|s| if col_sizes.len() == 1 { 2 } else { mux as usize >> s }).collect();
+        let uses: Vec<usize> = col_sizes
+            .iter()
+            .map(|s| {
+                if col_sizes.len() == 1 {
+                    2
+                } else {
+                    mux as usize >> s
+                }
+            })
+            .collect();
         let mut lines = b.decode_groups(corner, "c", col_addr, None, &uses)?;
         for k in 0..mux as usize {
             let mut picks = Vec::new();
@@ -334,7 +472,11 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: SramOptions) -> Result<Sra
                 picks.push(group[rest % n].take());
                 rest /= n;
             }
-            let line = if picks.len() == 1 { picks[0] } else { b.gate("and2", "x", corner, &format!("csel{k}"), &picks)? };
+            let line = if picks.len() == 1 {
+                picks[0]
+            } else {
+                b.gate("and2", "x", corner, &format!("csel{k}"), &picks)?
+            };
             let read_b = b.nand(corner, &format!("nrs{k}"), &[line, we_qb])?;
             let line_root = b.gate("buf8", "x", corner, &format!("csel{k}_root"), &[line])?;
             let read_root = b.gate("buf8", "x", corner, &format!("nrs{k}_root"), &[read_b])?;
@@ -351,7 +493,10 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: SramOptions) -> Result<Sra
     // drivers sized for the row.
     let sizes = group_sizes(row_bits);
     if sizes.len() > 4 {
-        return Err(GenError::Spec(format!("{}: {rows} rows need more than four decode groups", spec.name)));
+        return Err(GenError::Spec(format!(
+            "{}: {rows} rows need more than four decode groups",
+            spec.name
+        )));
     }
     let uses: Vec<usize> = sizes.iter().map(|s| rows as usize >> s).collect();
     let mut row_lines = b.decode_groups(corner, "r", row_addr, Some(wlen_b), &uses)?;
@@ -376,9 +521,20 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: SramOptions) -> Result<Sra
             // Three inverting stages keep the polarity and the stage effort moderate.
             let copies = (load / WORDLINE_PER_DRIVER_F).ceil().max(1.0) as usize;
             let s1 = b.inv(zone, &format!("wl{r}_a"), sel_b)?;
-            let s2 = b.gate(if copies > 1 { "inv8" } else { "inv4" }, "y", zone, &format!("wl{r}_b"), &[s1])?;
+            let s2 = b.gate(
+                if copies > 1 { "inv8" } else { "inv4" },
+                "y",
+                zone,
+                &format!("wl{r}_b"),
+                &[s1],
+            )?;
             for c in 0..copies {
-                b.cell("inv16", zone, &format!("wl{r}_c{c}"), &[("a", s2), ("y", wl)])?;
+                b.cell(
+                    "inv16",
+                    zone,
+                    &format!("wl{r}_c{c}"),
+                    &[("a", s2), ("y", wl)],
+                )?;
             }
         }
         word_lines.push(wl);
@@ -405,27 +561,53 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: SramOptions) -> Result<Sra
     let mut wr_s = b.spread("wr", wr_root, width, if masked { 1 } else { mux as usize })?;
 
     // ---- bit slices ---------------------------------------------------------------------------------
-    let mut bit_lines: Vec<(NetId, NetId)> = Vec::with_capacity((columns + reference_columns) as usize);
+    let mut bit_lines: Vec<(NetId, NetId)> =
+        Vec::with_capacity((columns + reference_columns) as usize);
     let mut done: Vec<(NetId, Zone)> = Vec::with_capacity(width as usize);
     let mut done_low = false;
     let mut group_write: Option<Fan> = None;
     for bit in 0..width {
         let zone = column(bit);
         // Write data and mask.
-        let dq = flop(&mut b, zone, &format!("dq{bit}"), din[bit as usize], Some(bit), None)?;
+        let dq = flop(
+            &mut b,
+            zone,
+            &format!("dq{bit}"),
+            din[bit as usize],
+            Some(bit),
+            None,
+        )?;
         let p1 = hold_s.take(bit);
         let p2 = hold_s.take(bit);
         let at = b.nor(zone, &format!("at{bit}"), &[p1, dq])?;
         let ac = b.d.net(&format!("n_ac{bit}"));
-        b.cell("nor2b", zone, &format!("ac{bit}"), &[("a", p2), ("b_n", dq), ("y", ac)])?;
+        b.cell(
+            "nor2b",
+            zone,
+            &format!("ac{bit}"),
+            &[("a", p2), ("b_n", dq), ("y", ac)],
+        )?;
         let mut at_f = b.fan(zone, &format!("at{bit}"), at, mux as usize, false)?;
         let mut ac_f = b.fan(zone, &format!("ac{bit}"), ac, mux as usize, false)?;
         if masked && bit % granule == 0 {
             let g = bit / granule;
-            let mq = flop(&mut b, zone, &format!("mq{g}"), mask[g as usize], Some(bit), None)?;
+            let mq = flop(
+                &mut b,
+                zone,
+                &format!("mq{g}"),
+                mask[g as usize],
+                Some(bit),
+                None,
+            )?;
             let w = wr_s.take(bit);
             let net = b.gate("and2", "x", zone, &format!("wr{g}"), &[w, mq])?;
-            group_write = Some(b.fan(zone, &format!("wr{g}"), net, (granule * mux) as usize, false)?);
+            group_write = Some(b.fan(
+                zone,
+                &format!("wr{g}"),
+                net,
+                (granule * mux) as usize,
+                false,
+            )?);
         }
         // The write enable of each column of the bit.
         let mut write: Vec<NetId> = Vec::with_capacity(mux as usize);
@@ -447,13 +629,28 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: SramOptions) -> Result<Sra
             let te = if mux > 1 {
                 let s = csel[k as usize].take(bit);
                 let out = b.d.net(&format!("n_te{c}"));
-                b.cell("aoi21", zone, &format!("te{c}"), &[("a1", w), ("a2", s), ("b1", p), ("y", out)])?;
+                b.cell(
+                    "aoi21",
+                    zone,
+                    &format!("te{c}"),
+                    &[("a1", w), ("a2", s), ("b1", p), ("y", out)],
+                )?;
                 out
             } else {
                 b.nor(zone, &format!("te{c}"), &[w, p])?
             };
-            b.cell("einv", zone, &format!("dt{c}"), &[("a", at_f.take()), ("enable_n", te), ("z", blt)])?;
-            b.cell("einv", zone, &format!("dc{c}"), &[("a", ac_f.take()), ("enable_n", te), ("z", blc)])?;
+            b.cell(
+                "einv",
+                zone,
+                &format!("dt{c}"),
+                &[("a", at_f.take()), ("enable_n", te), ("z", blt)],
+            )?;
+            b.cell(
+                "einv",
+                zone,
+                &format!("dc{c}"),
+                &[("a", ac_f.take()), ("enable_n", te), ("z", blc)],
+            )?;
             let r1 = nrs[if mux > 1 { k as usize } else { 0 }].take(bit);
             let r2 = nrs[if mux > 1 { k as usize } else { 0 }].take(bit);
             set_true.push(b.nor(zone, &format!("st{c}"), &[blt, r1])?);
@@ -464,8 +661,12 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: SramOptions) -> Result<Sra
         let (one, _) = b.or_reduce(zone, &format!("ro{bit}"), &set_comp)?;
         let q = b.d.net(&format!("n_q{bit}"));
         let qn = b.d.net(&format!("n_qn{bit}"));
-        let nand2 = |b: &mut Builder<'_>, name: String, x: NetId, y: NetId, out: NetId| b.cell("nand2", zone, &name, &[("a", x), ("b", y), ("y", out)]);
-        let nor2 = |b: &mut Builder<'_>, name: String, x: NetId, y: NetId, out: NetId| b.cell("nor2", zone, &name, &[("a", x), ("b", y), ("y", out)]);
+        let nand2 = |b: &mut Builder<'_>, name: String, x: NetId, y: NetId, out: NetId| {
+            b.cell("nand2", zone, &name, &[("a", x), ("b", y), ("y", out)])
+        };
+        let nor2 = |b: &mut Builder<'_>, name: String, x: NetId, y: NetId, out: NetId| {
+            b.cell("nor2", zone, &name, &[("a", x), ("b", y), ("y", out)])
+        };
         if low {
             nand2(&mut b, format!("q{bit}"), one, qn, q)?;
             nand2(&mut b, format!("qn{bit}"), zero, q, qn)?;
@@ -476,7 +677,12 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: SramOptions) -> Result<Sra
             done.push((b.nor(zone, &format!("done{bit}"), &[zero, one])?, zone));
         }
         done_low = !low;
-        b.cell("buf", zone, &format!("out{bit}"), &[("a", q), ("x", dout[bit as usize])])?;
+        b.cell(
+            "buf",
+            zone,
+            &format!("out{bit}"),
+            &[("a", q), ("x", dout[bit as usize])],
+        )?;
     }
 
     // ---- reference columns ------------------------------------------------------------------------
@@ -491,12 +697,29 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: SramOptions) -> Result<Sra
         let blt = b.d.net(&format!("n_blt{c}"));
         let blc = b.d.net(&format!("n_blc{c}"));
         bit_lines.push((blt, blc));
-        b.cell("einv", ref_zone, &format!("dt{c}"), &[("a", low), ("enable_n", ref_te), ("z", blt)])?;
-        b.cell("einv", ref_zone, &format!("dc{c}"), &[("a", low), ("enable_n", ref_te), ("z", blc)])?;
-        ref_done.push((b.nand(ref_zone, &format!("rdone{k}"), &[blt, blc])?, ref_zone));
+        b.cell(
+            "einv",
+            ref_zone,
+            &format!("dt{c}"),
+            &[("a", low), ("enable_n", ref_te), ("z", blt)],
+        )?;
+        b.cell(
+            "einv",
+            ref_zone,
+            &format!("dc{c}"),
+            &[("a", low), ("enable_n", ref_te), ("z", blc)],
+        )?;
+        ref_done.push((
+            b.nand(ref_zone, &format!("rdone{k}"), &[blt, blc])?,
+            ref_zone,
+        ));
     }
     let (refs, refs_low) = b.all_true(ref_zone, "refdone", &ref_done, false)?;
-    let refs_b = if refs_low { refs } else { b.inv(ref_zone, "refdone_b", refs)? };
+    let refs_b = if refs_low {
+        refs
+    } else {
+        b.inv(ref_zone, "refdone_b", refs)?
+    };
 
     // ---- completion -----------------------------------------------------------------------------------
     // A read is done when every bit is; a write when the reference columns are.
@@ -504,14 +727,25 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: SramOptions) -> Result<Sra
     let read_pending = if all_low {
         // NOT (writing OR all done), with "all done" active low.
         let out = b.d.net("n_pending");
-        b.cell("nor2b", corner, "pending", &[("a", we_q), ("b_n", all), ("y", out)])?;
+        b.cell(
+            "nor2b",
+            corner,
+            "pending",
+            &[("a", we_q), ("b_n", all), ("y", out)],
+        )?;
         out
     } else {
         b.nor(corner, "pending", &[we_q, all])?
     };
     let mut finished = b.nor(corner, "finished", &[refs_b, read_pending])?;
     for i in 0..options.done_delay_cells {
-        finished = b.gate("delay1", "x", corner, &format!("finished_d{i}"), &[finished])?;
+        finished = b.gate(
+            "delay1",
+            "x",
+            corner,
+            &format!("finished_d{i}"),
+            &[finished],
+        )?;
     }
     b.cell("inv", corner, "rstb", &[("a", finished), ("y", rstb)])?;
 
@@ -526,9 +760,25 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: SramOptions) -> Result<Sra
     }
     pins.push((tech.stdcells.power.clone(), b.d.vdd));
     pins.push((tech.stdcells.ground.clone(), b.d.vss));
-    let mut sram = Sram { design: b.d, rows, columns, reference_columns, mux, width };
+    let mut sram = Sram {
+        design: b.d,
+        rows,
+        columns,
+        reference_columns,
+        mux,
+        width,
+    };
     let cell = sram.array_cell();
-    sram.design.blocks.push(Block { name: "u_array".into(), cell, kind: BlockKind::BitcellArray { rows, columns, reference_columns }, pins });
+    sram.design.blocks.push(Block {
+        name: "u_array".into(),
+        cell,
+        kind: BlockKind::BitcellArray {
+            rows,
+            columns,
+            reference_columns,
+        },
+        pins,
+    });
     Ok(sram)
 }
 

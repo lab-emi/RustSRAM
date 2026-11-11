@@ -22,14 +22,22 @@ fn spec(name: &str, words: u32, width: u32, mux: u32, extra: &str) -> MemorySpec
 #[ignore = "needs the installed PDK and iverilog"]
 fn generated_logic_matches_the_model() {
     let root = PathBuf::from(std::env::var("RUSTSRAM_PDK_ROOT").expect("RUSTSRAM_PDK_ROOT"));
-    let tech = Tech::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tech/ihp-sg13g2.toml")).unwrap();
+    let tech =
+        Tech::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tech/ihp-sg13g2.toml"))
+            .unwrap();
     let cells = LeafLibrary::load_stdcells(&tech, &root).unwrap();
     let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sram_logic");
     let specs = [
         spec("sram_64x8_mux4", 64, 8, 4, ""),
         spec("sram_16x8_mux1", 16, 8, 1, ""),
         spec("sram_32x4_mux2_bit", 32, 4, 2, "write_mask = \"bit\""),
-        spec("sram_64x16_mux4_byte_ce", 64, 16, 4, "write_mask = \"byte\"\nchip_enable = true"),
+        spec(
+            "sram_64x16_mux4_byte_ce",
+            64,
+            16,
+            4,
+            "write_mask = \"byte\"\nchip_enable = true",
+        ),
         spec("sram_128x8_mux8", 128, 8, 8, "chip_enable = true"),
         spec("sram_256x4_mux16_bit", 256, 4, 16, "write_mask = \"bit\""),
         spec("sram_256x8_mux4", 256, 8, 4, ""),
@@ -49,7 +57,18 @@ fn generated_logic_matches_the_model() {
             record.summary,
             record.control_rejected
         );
-        assert_eq!(record.status, CheckStatus::Passed, "{}: {}", spec.name, record.summary);
-        assert_eq!(record.control_rejected, Some(true), "{}: the control was not rejected", spec.name);
+        assert_eq!(
+            record.status,
+            CheckStatus::Passed,
+            "{}: {}",
+            spec.name,
+            record.summary
+        );
+        assert_eq!(
+            record.control_rejected,
+            Some(true),
+            "{}: the control was not rejected",
+            spec.name
+        );
     }
 }

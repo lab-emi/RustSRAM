@@ -40,27 +40,52 @@ pub struct Synthesis {
 }
 
 fn io(source: std::io::Error) -> ToolError {
-    ToolError::Io { tool: "filesystem".into(), source }
+    ToolError::Io {
+        tool: "filesystem".into(),
+        source,
+    }
 }
 
 /// The Liberty file of the standard cells at the typical corner (the first corner when
 /// none is named `typ`).
 pub fn typical_liberty(tech: &Tech, pdk_root: &Path) -> Option<PathBuf> {
-    let corner = tech.corners.iter().find(|c| c.name == "typ").or(tech.corners.first())?;
-    Some(pdk_root.join(tech.stdcells.liberty.replace("{corner}", &corner.stdcell_liberty)))
+    let corner = tech
+        .corners
+        .iter()
+        .find(|c| c.name == "typ")
+        .or(tech.corners.first())?;
+    Some(
+        pdk_root.join(
+            tech.stdcells
+                .liberty
+                .replace("{corner}", &corner.stdcell_liberty),
+        ),
+    )
 }
 
 /// Synthesises the RTL of `spec` with the RustSys executable `rustsys` for minimum area.
 /// Files go to `dir`.
-pub fn synthesize(spec: &MemorySpec, design: &Design, tech: &Tech, pdk_root: &Path, rustsys: &Path, dir: &Path, threads: u32) -> Result<Synthesis, ToolError> {
+pub fn synthesize(
+    spec: &MemorySpec,
+    design: &Design,
+    tech: &Tech,
+    pdk_root: &Path,
+    rustsys: &Path,
+    dir: &Path,
+    threads: u32,
+) -> Result<Synthesis, ToolError> {
     let tool = rustsys.display().to_string();
-    let other = |message: String| ToolError::Io { tool: tool.clone(), source: std::io::Error::other(message) };
+    let other = |message: String| ToolError::Io {
+        tool: tool.clone(),
+        source: std::io::Error::other(message),
+    };
     if !rustsys.is_file() {
         return Err(ToolError::Missing(tool.clone()));
     }
     fs::create_dir_all(dir).map_err(io)?;
     let dir = &dir.canonicalize().map_err(io)?;
-    let liberty = typical_liberty(tech, pdk_root).ok_or_else(|| other("the technology lists no corner".into()))?;
+    let liberty = typical_liberty(tech, pdk_root)
+        .ok_or_else(|| other("the technology lists no corner".into()))?;
     fs::write(dir.join("rtl.v"), verilog::rtl(spec, design, &spec.name)).map_err(io)?;
     let runs = dir.join("runs");
     if runs.exists() {
@@ -83,13 +108,30 @@ pub fn synthesize(spec: &MemorySpec, design: &Design, tech: &Tech, pdk_root: &Pa
         "rtl.v".into(),
     ];
     let run = tools::run(&tool, &args, dir, &dir.join("rustsys.log"), Limits::DECK)?;
-    let mut reports: Vec<PathBuf> = fs::read_dir(&runs).map_err(io)?.filter_map(|e| e.ok()).map(|e| e.path().join("report.json")).filter(|p| p.is_file()).collect();
+    let mut reports: Vec<PathBuf> = fs::read_dir(&runs)
+        .map_err(io)?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path().join("report.json"))
+        .filter(|p| p.is_file())
+        .collect();
     reports.sort();
-    let report = reports.pop().ok_or_else(|| other("no synthesis report was written".into()))?;
-    let value: serde_json::Value = serde_json::from_str(&fs::read_to_string(&report).map_err(io)?).map_err(|e| other(format!("{}: {e}", report.display())))?;
-    let number = |key: &str| value.get(key).and_then(serde_json::Value::as_f64).ok_or_else(|| other(format!("{}: no {key}", report.display())));
+    let report = reports
+        .pop()
+        .ok_or_else(|| other("no synthesis report was written".into()))?;
+    let value: serde_json::Value = serde_json::from_str(&fs::read_to_string(&report).map_err(io)?)
+        .map_err(|e| other(format!("{}: {e}", report.display())))?;
+    let number = |key: &str| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_f64)
+            .ok_or_else(|| other(format!("{}: no {key}", report.display())))
+    };
     if value.get("top").and_then(serde_json::Value::as_str) != Some(spec.name.as_str()) {
-        return Err(other(format!("{}: not a report of {}", report.display(), spec.name)));
+        return Err(other(format!(
+            "{}: not a report of {}",
+            report.display(),
+            spec.name
+        )));
     }
     let sequential = number("sequential_cells")?;
     let combinational = number("combinational_cells")?;

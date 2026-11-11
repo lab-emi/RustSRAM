@@ -90,22 +90,36 @@ pub struct Cell {
 impl Cell {
     /// An empty cell.
     pub fn new(name: impl Into<String>) -> Self {
-        Self { name: name.into(), ..Default::default() }
+        Self {
+            name: name.into(),
+            ..Default::default()
+        }
     }
 
     /// Adds a rectangle.
     pub fn rect(&mut self, layer: GdsLayer, r: Rect) {
-        self.shapes.push(Shape { layer, geometry: Geometry::Rect(r) });
+        self.shapes.push(Shape {
+            layer,
+            geometry: Geometry::Rect(r),
+        });
     }
 
     /// Adds a label.
     pub fn label(&mut self, layer: GdsLayer, text: impl Into<String>, at: Point) {
-        self.labels.push(Label { layer, text: text.into(), at });
+        self.labels.push(Label {
+            layer,
+            text: text.into(),
+            at,
+        });
     }
 
     /// Adds a single placement.
     pub fn place(&mut self, cell: CellId, trans: Trans) {
-        self.insts.push(Inst { cell, trans, array: None });
+        self.insts.push(Inst {
+            cell,
+            trans,
+            array: None,
+        });
     }
 }
 
@@ -121,7 +135,11 @@ pub struct Library {
 impl Library {
     /// An empty library.
     pub fn new(name: impl Into<String>) -> Self {
-        Self { name: name.into(), cells: Vec::new(), by_name: BTreeMap::new() }
+        Self {
+            name: name.into(),
+            cells: Vec::new(),
+            by_name: BTreeMap::new(),
+        }
     }
 
     /// Adds a cell; a cell of the same name is replaced and keeps its id.
@@ -168,7 +186,10 @@ impl Library {
 
     /// All cells with their ids, in insertion order.
     pub fn iter(&self) -> impl Iterator<Item = (CellId, &Cell)> {
-        self.cells.iter().enumerate().map(|(i, c)| (CellId(i as u32), c))
+        self.cells
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (CellId(i as u32), c))
     }
 
     /// Cell ids ordered so that every cell comes after the cells it places.
@@ -254,15 +275,23 @@ impl Library {
             }
         }
         for inst in &cell.insts {
-            let Some(child) = self.bbox(inst.cell, depth_budget - 1) else { continue };
+            let Some(child) = self.bbox(inst.cell, depth_budget - 1) else {
+                continue;
+            };
             let first = inst.trans.rect(&child);
             add(first);
             if let Some(a) = inst.array {
                 let dx = a.col_step.x * (a.cols as Dbu - 1) + a.row_step.x * (a.rows as Dbu - 1);
                 let dy = a.col_step.y * (a.cols as Dbu - 1) + a.row_step.y * (a.rows as Dbu - 1);
                 add(first.shifted(dx, dy));
-                add(first.shifted(a.col_step.x * (a.cols as Dbu - 1), a.col_step.y * (a.cols as Dbu - 1)));
-                add(first.shifted(a.row_step.x * (a.rows as Dbu - 1), a.row_step.y * (a.rows as Dbu - 1)));
+                add(first.shifted(
+                    a.col_step.x * (a.cols as Dbu - 1),
+                    a.col_step.y * (a.cols as Dbu - 1),
+                ));
+                add(first.shifted(
+                    a.row_step.x * (a.rows as Dbu - 1),
+                    a.row_step.y * (a.rows as Dbu - 1),
+                ));
             }
         }
         acc
@@ -294,7 +323,10 @@ impl Library {
     ) -> Result<(), String> {
         let cell = self.cell(id);
         if depth == 0 {
-            return Err(format!("hierarchy below {} is deeper than 32 levels", cell.name));
+            return Err(format!(
+                "hierarchy below {} is deeper than 32 levels",
+                cell.name
+            ));
         }
         for shape in cell.shapes.iter().filter(|s| s.layer == layer) {
             let rects = shape
@@ -304,7 +336,10 @@ impl Library {
                 out.push(trans.rect(&r));
             }
             if out.len() > max_rects {
-                return Err(format!("more than {max_rects} rectangles below {}", cell.name));
+                return Err(format!(
+                    "more than {max_rects} rectangles below {}",
+                    cell.name
+                ));
             }
         }
         for inst in &cell.insts {
@@ -317,7 +352,14 @@ impl Library {
                     let mut t = inst.trans;
                     t.dx += cs.x * c + rs.x * r;
                     t.dy += cs.y * c + rs.y * r;
-                    self.flat_rects_into(inst.cell, layer, &trans.then(&t), max_rects, depth - 1, out)?;
+                    self.flat_rects_into(
+                        inst.cell,
+                        layer,
+                        &trans.then(&t),
+                        max_rects,
+                        depth - 1,
+                        out,
+                    )?;
                 }
             }
         }
@@ -340,16 +382,30 @@ impl Shape {
         match &self.geometry {
             Geometry::Rect(r) => Some(vec![*r]),
             Geometry::Polygon(pts) => rustsram_tech::geom::rectilinear_to_rects(pts),
-            Geometry::Path { points, width, pathtype } => {
+            Geometry::Path {
+                points,
+                width,
+                pathtype,
+            } => {
                 let half = width / 2;
                 let ext = if *pathtype == 2 { half } else { 0 };
                 let mut out = Vec::new();
                 for w in points.windows(2) {
                     let (a, b) = (w[0], w[1]);
                     if a.x == b.x {
-                        out.push(Rect::new(a.x - half, a.y.min(b.y) - ext, a.x + half, a.y.max(b.y) + ext));
+                        out.push(Rect::new(
+                            a.x - half,
+                            a.y.min(b.y) - ext,
+                            a.x + half,
+                            a.y.max(b.y) + ext,
+                        ));
                     } else if a.y == b.y {
-                        out.push(Rect::new(a.x.min(b.x) - ext, a.y - half, a.x.max(b.x) + ext, a.y + half));
+                        out.push(Rect::new(
+                            a.x.min(b.x) - ext,
+                            a.y - half,
+                            a.x.max(b.x) + ext,
+                            a.y + half,
+                        ));
                     } else {
                         return None;
                     }
@@ -362,7 +418,12 @@ impl Shape {
 
 fn bbox_of(pts: &[Point]) -> Option<Rect> {
     let first = pts.first()?;
-    let mut r = Rect { x0: first.x, y0: first.y, x1: first.x, y1: first.y };
+    let mut r = Rect {
+        x0: first.x,
+        y0: first.y,
+        x1: first.x,
+        y1: first.y,
+    };
     for p in pts {
         r.x0 = r.x0.min(p.x);
         r.y0 = r.y0.min(p.y);
@@ -403,14 +464,23 @@ mod tests {
         top.insts.push(Inst {
             cell: leaf,
             trans: Trans::shift(0, 0),
-            array: Some(Array { cols: 2, rows: 1, col_step: Point::new(30, 0), row_step: Point::new(0, 0) }),
+            array: Some(Array {
+                cols: 2,
+                rows: 1,
+                col_step: Point::new(30, 0),
+                row_step: Point::new(0, 0),
+            }),
         });
         let top = lib.add(top);
         let mut rects = lib.flat_rects(top, GdsLayer(8, 0), 100).unwrap();
         rects.sort();
         assert_eq!(
             rects,
-            vec![Rect::new(0, 0, 10, 20), Rect::new(30, 0, 40, 20), Rect::new(100, 30, 110, 50)]
+            vec![
+                Rect::new(0, 0, 10, 20),
+                Rect::new(30, 0, 40, 20),
+                Rect::new(100, 30, 110, 50)
+            ]
         );
         assert_eq!(lib.bbox(top, 8).unwrap(), Rect::new(0, 0, 110, 50));
         assert!(lib.flat_rects(top, GdsLayer(8, 0), 2).is_err());

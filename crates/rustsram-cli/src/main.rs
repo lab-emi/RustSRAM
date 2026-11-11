@@ -12,7 +12,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use rusteda_workspace::{Envelope, Error, ErrorCode, ErrorInfo, Invocation, JsonMap, JsonStyle, Result, Rev, Revision, Txn, Workspace, exit, hash};
+use rusteda_workspace::{
+    Envelope, Error, ErrorCode, ErrorInfo, Invocation, JsonMap, JsonStyle, Result, Rev, Revision,
+    Txn, Workspace, exit, hash,
+};
 use rustsram_cells::LeafLibrary;
 use rustsram_cli::flow::{self, Compiled};
 use rustsram_spec::{CheckRecord, CheckStatus, Manifest, MemorySpec};
@@ -21,7 +24,12 @@ use rustsram_tech::Tech;
 const TOOL: &str = "rustsram";
 
 #[derive(Parser, Debug)]
-#[command(name = "rustsram", version, about = "The memory compiler of RustEDA", disable_help_subcommand = true)]
+#[command(
+    name = "rustsram",
+    version,
+    about = "The memory compiler of RustEDA",
+    disable_help_subcommand = true
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -155,8 +163,13 @@ fn manifest_file(name: &str) -> String {
 fn pdk_root(arg: Option<PathBuf>) -> Result<PathBuf> {
     match arg.or_else(|| std::env::var_os("RUSTSRAM_PDK_ROOT").map(PathBuf::from)) {
         Some(p) if p.is_dir() => Ok(p),
-        Some(p) => Err(Error::input_rejected(format!("the PDK root {} is not a directory", p.display()))),
-        None => Err(Error::usage("no PDK root: give --pdk-root or set RUSTSRAM_PDK_ROOT")),
+        Some(p) => Err(Error::input_rejected(format!(
+            "the PDK root {} is not a directory",
+            p.display()
+        ))),
+        None => Err(Error::usage(
+            "no PDK root: give --pdk-root or set RUSTSRAM_PDK_ROOT",
+        )),
     }
 }
 
@@ -165,7 +178,12 @@ fn write(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 fn numbers(values: &BTreeMap<String, f64>) -> JsonMap {
-    values.iter().filter_map(|(k, v)| serde_json::Number::from_f64(*v).map(|n| (k.clone(), serde_json::Value::Number(n)))).collect()
+    values
+        .iter()
+        .filter_map(|(k, v)| {
+            serde_json::Number::from_f64(*v).map(|n| (k.clone(), serde_json::Value::Number(n)))
+        })
+        .collect()
 }
 
 /// The state of the release checks of a manifest, by check name.
@@ -177,7 +195,11 @@ fn check_states(manifest: &Manifest) -> BTreeMap<String, String> {
         (CheckStatus::Failed, _) => "failed".to_string(),
         (CheckStatus::Unverified, _) => "unverified".to_string(),
     };
-    manifest.checks.iter().map(|(name, c)| (name.clone(), state(c))).collect()
+    manifest
+        .checks
+        .iter()
+        .map(|(name, c)| (name.clone(), state(c)))
+        .collect()
 }
 
 fn init(workspace: PathBuf) -> Result<Outcome> {
@@ -186,26 +208,47 @@ fn init(workspace: PathBuf) -> Result<Outcome> {
     envelope.workspace = Some(workspace.display().to_string());
     envelope.new_rev = Some(done.workspace.head()?);
     envelope.diagnostics = done.warnings;
-    Ok(Outcome { envelope, code: exit::OK })
+    Ok(Outcome {
+        envelope,
+        code: exit::OK,
+    })
 }
 
 /// Loads the technology description and the cell library a specification needs.
 fn load_tech(spec: &MemorySpec, tech_file: Option<&Path>) -> Result<(Tech, String)> {
     let (text, origin) = match tech_file {
-        Some(path) => (fs::read_to_string(path).map_err(|e| Error::io(path, e))?, path.to_path_buf()),
+        Some(path) => (
+            fs::read_to_string(path).map_err(|e| Error::io(path, e))?,
+            path.to_path_buf(),
+        ),
         None => match Tech::builtin(&spec.pdk) {
-            Some(text) => (text.to_string(), PathBuf::from(format!("<built-in {}>", spec.pdk))),
-            None => return Err(Error::input_rejected(format!("no technology description is shipped for PDK {}; give --tech", spec.pdk))),
+            Some(text) => (
+                text.to_string(),
+                PathBuf::from(format!("<built-in {}>", spec.pdk)),
+            ),
+            None => {
+                return Err(Error::input_rejected(format!(
+                    "no technology description is shipped for PDK {}; give --tech",
+                    spec.pdk
+                )));
+            }
         },
     };
     let tech = Tech::parse(&text, &origin).map_err(|e| Error::input_rejected(e.to_string()))?;
     Ok((tech, text))
 }
 
-fn compile_in(txn: &mut Txn, spec_path: &Path, tech_file: Option<&Path>, pdk_root: &Path) -> Result<(MemorySpec, Compiled)> {
-    let spec = MemorySpec::from_file(spec_path).map_err(|e| Error::input_rejected(e.to_string()))?;
+fn compile_in(
+    txn: &mut Txn,
+    spec_path: &Path,
+    tech_file: Option<&Path>,
+    pdk_root: &Path,
+) -> Result<(MemorySpec, Compiled)> {
+    let spec =
+        MemorySpec::from_file(spec_path).map_err(|e| Error::input_rejected(e.to_string()))?;
     let (tech, tech_text) = load_tech(&spec, tech_file)?;
-    let cells = LeafLibrary::load_stdcells(&tech, pdk_root).map_err(|e| Error::input_rejected(e.to_string()))?;
+    let cells = LeafLibrary::load_stdcells(&tech, pdk_root)
+        .map_err(|e| Error::input_rejected(e.to_string()))?;
     let compiled = flow::compile(&spec, &tech, &cells, pdk_root).map_err(|e| match e {
         flow::FlowError::Unsupported(m) => Error::input_rejected(m),
         flow::FlowError::Failed(m) => Error::internal(m),
@@ -219,17 +262,32 @@ fn compile_in(txn: &mut Txn, spec_path: &Path, tech_file: Option<&Path>, pdk_roo
     write(&dir.join("spec.toml"), spec.to_toml().as_bytes())?;
     write(&dir.join("tech.toml"), tech_text.as_bytes())?;
     txn.add_dir(&table, &table, Default::default())?;
-    txn.add_source(&table, spec_path.display().to_string(), hash::hash_file(spec_path).map_err(|e| Error::io(spec_path, e))?)?;
+    txn.add_source(
+        &table,
+        spec_path.display().to_string(),
+        hash::hash_file(spec_path).map_err(|e| Error::io(spec_path, e))?,
+    )?;
     for (key, value) in numbers(&compiled.metrics) {
         txn.set_summary(&table, &key, value)?;
     }
     let manifest = flow::fresh_manifest(&spec, &tech, pdk_root, &compiled);
     let upstream = txn.upstream(&[&table])?;
-    txn.add_bytes(&manifest_table(&spec.name), &manifest_file(&spec.name), manifest.to_json().as_bytes(), upstream)?;
+    txn.add_bytes(
+        &manifest_table(&spec.name),
+        &manifest_file(&spec.name),
+        manifest.to_json().as_bytes(),
+        upstream,
+    )?;
     Ok((spec, compiled))
 }
 
-fn compile(workspace: PathBuf, base_rev: String, spec: PathBuf, tech: Option<PathBuf>, pdk: Option<PathBuf>) -> Result<Outcome> {
+fn compile(
+    workspace: PathBuf,
+    base_rev: String,
+    spec: PathBuf,
+    tech: Option<PathBuf>,
+    pdk: Option<PathBuf>,
+) -> Result<Outcome> {
     let ws = Workspace::open(&workspace)?;
     let inv = invocation("rustsram compile");
     let base = ws.resolve_base(&base_rev)?;
@@ -251,36 +309,68 @@ fn compile(workspace: PathBuf, base_rev: String, spec: PathBuf, tech: Option<Pat
     envelope.set_metrics(rusteda_workspace::RawJson::new(&compiled.metrics)?)?;
     envelope.set("macro", &spec.name)?;
     envelope.set("views", &compiled.names)?;
-    envelope.set_completeness(rusteda_workspace::RawJson::new(&BTreeMap::from([("checks", "unverified: run rustsram verify")]))?)?;
+    envelope.set_completeness(rusteda_workspace::RawJson::new(&BTreeMap::from([(
+        "checks",
+        "unverified: run rustsram verify",
+    )]))?)?;
     envelope.diagnostics = done.warnings;
-    envelope.push_next_action(&[TOOL, "verify", "-w", &workspace.display().to_string(), "--base-rev", &done.rev.to_string(), "--macro", &spec.name]);
-    Ok(Outcome { envelope, code: exit::OK })
+    envelope.push_next_action(&[
+        TOOL,
+        "verify",
+        "-w",
+        &workspace.display().to_string(),
+        "--base-rev",
+        &done.rev.to_string(),
+        "--macro",
+        &spec.name,
+    ]);
+    Ok(Outcome {
+        envelope,
+        code: exit::OK,
+    })
 }
 
 /// Reads the manifest of a macro from a revision.
 fn read_manifest(revision: &Revision, name: &str) -> Result<Manifest> {
-    let bytes = revision.read_table(&manifest_table(name)).map_err(|e| match e {
-        Error::MissingTable { .. } => Error::input_rejected(format!("{} has no macro named {name}; compile it first", revision.rev())),
-        other => other,
-    })?;
-    let text = String::from_utf8(bytes).map_err(|_| Error::internal("the manifest is not UTF-8"))?;
+    let bytes = revision
+        .read_table(&manifest_table(name))
+        .map_err(|e| match e {
+            Error::MissingTable { .. } => Error::input_rejected(format!(
+                "{} has no macro named {name}; compile it first",
+                revision.rev()
+            )),
+            other => other,
+        })?;
+    let text =
+        String::from_utf8(bytes).map_err(|_| Error::internal("the manifest is not UTF-8"))?;
     Manifest::from_json(&text).map_err(Error::internal)
 }
 
-fn verify_in(txn: &mut Txn, name: &str, pdk_root: &Path, options: flow::VerifyOptions, scratch: &Path) -> Result<Manifest> {
+fn verify_in(
+    txn: &mut Txn,
+    name: &str,
+    pdk_root: &Path,
+    options: flow::VerifyOptions,
+    scratch: &Path,
+) -> Result<Manifest> {
     let views = views_table(name);
     let base = txn.base().clone();
     let mut manifest = read_manifest(&base, name)?;
     let views_dir = base.table_path(&views)?;
     let read = |file: &str| -> Result<String> {
-        String::from_utf8(base.read_table_file(&views, file)?).map_err(|_| Error::internal(format!("{file} is not UTF-8")))
+        String::from_utf8(base.read_table_file(&views, file)?)
+            .map_err(|_| Error::internal(format!("{file} is not UTF-8")))
     };
-    let spec = MemorySpec::from_toml(&read("spec.toml")?).map_err(|e| Error::internal(e.to_string()))?;
-    let tech = Tech::parse(&read("tech.toml")?, Path::new("tech.toml")).map_err(|e| Error::internal(e.to_string()))?;
-    let cells = LeafLibrary::load_stdcells(&tech, pdk_root).map_err(|e| Error::input_rejected(e.to_string()))?;
+    let spec =
+        MemorySpec::from_toml(&read("spec.toml")?).map_err(|e| Error::internal(e.to_string()))?;
+    let tech = Tech::parse(&read("tech.toml")?, Path::new("tech.toml"))
+        .map_err(|e| Error::internal(e.to_string()))?;
+    let cells = LeafLibrary::load_stdcells(&tech, pdk_root)
+        .map_err(|e| Error::input_rejected(e.to_string()))?;
     // The controls are built from the routed macro, which the workspace does not store:
     // compile again and insist on the same bytes.
-    let compiled = flow::compile(&spec, &tech, &cells, pdk_root).map_err(|e| Error::internal(e.to_string()))?;
+    let compiled = flow::compile(&spec, &tech, &cells, pdk_root)
+        .map_err(|e| Error::internal(e.to_string()))?;
     for (key, bytes) in &compiled.views {
         let stored = base.read_table_file(&views, &compiled.names[key])?;
         if &stored != bytes {
@@ -293,28 +383,52 @@ fn verify_in(txn: &mut Txn, name: &str, pdk_root: &Path, options: flow::VerifyOp
     }
     let table = checks_table(name);
     let evidence = txn.staging_path(&table)?;
-    let verified = flow::verify(&spec, &compiled, &tech, &cells, pdk_root, &views_dir, scratch, &evidence, options).map_err(|e| Error::internal(e.to_string()))?;
-    write(&evidence.join("checks.json"), serde_json::to_string_pretty(&verified.checks).map_err(|e| Error::internal(e.to_string()))?.as_bytes())?;
+    let verified = flow::verify(
+        &spec, &compiled, &tech, &cells, pdk_root, &views_dir, scratch, &evidence, options,
+    )
+    .map_err(|e| Error::internal(e.to_string()))?;
+    write(
+        &evidence.join("checks.json"),
+        serde_json::to_string_pretty(&verified.checks)
+            .map_err(|e| Error::internal(e.to_string()))?
+            .as_bytes(),
+    )?;
     let upstream = txn.upstream(&[&views])?;
     txn.add_dir(&table, &table, upstream)?;
     manifest.pdk = flow::pdk_record(&tech, pdk_root);
     manifest.checks = verified.checks;
     manifest.tools = verified.tools;
     for (check, record) in &manifest.checks {
-        txn.set_status(&table, check, serde_json::Value::String(format!("{:?}", record.status).to_lowercase()))?;
+        txn.set_status(
+            &table,
+            check,
+            serde_json::Value::String(format!("{:?}", record.status).to_lowercase()),
+        )?;
     }
     let upstream = txn.upstream(&[&views, &table])?;
-    txn.add_bytes(&manifest_table(name), &manifest_file(name), manifest.to_json().as_bytes(), upstream)?;
+    txn.add_bytes(
+        &manifest_table(name),
+        &manifest_file(name),
+        manifest.to_json().as_bytes(),
+        upstream,
+    )?;
     Ok(manifest)
 }
 
-fn verify(workspace: PathBuf, base_rev: String, name: String, pdk: Option<PathBuf>, options: flow::VerifyOptions) -> Result<Outcome> {
+fn verify(
+    workspace: PathBuf,
+    base_rev: String,
+    name: String,
+    pdk: Option<PathBuf>,
+    options: flow::VerifyOptions,
+) -> Result<Outcome> {
     let ws = Workspace::open(&workspace)?;
     let inv = invocation("rustsram verify");
     let base = ws.resolve_base(&base_rev)?;
     let pdk = pdk_root(pdk)?;
     let mut txn = ws.begin(base, &inv)?;
-    let scratch = std::env::temp_dir().join(format!("rustsram-verify-{}-{}", std::process::id(), name));
+    let scratch =
+        std::env::temp_dir().join(format!("rustsram-verify-{}-{}", std::process::id(), name));
     let result = verify_in(&mut txn, &name, &pdk, options, &scratch);
     let _ = fs::remove_dir_all(&scratch);
     let manifest = match result {
@@ -325,7 +439,10 @@ fn verify(workspace: PathBuf, base_rev: String, name: String, pdk: Option<PathBu
         }
     };
     let blockers = manifest.release_blockers();
-    let failed = manifest.checks.values().any(|c| c.status == CheckStatus::Failed || c.control_rejected == Some(false));
+    let failed = manifest
+        .checks
+        .values()
+        .any(|c| c.status == CheckStatus::Failed || c.control_rejected == Some(false));
     let code = if failed {
         exit::NEGATIVE_VERDICT
     } else if blockers.is_empty() {
@@ -344,9 +461,21 @@ fn verify(workspace: PathBuf, base_rev: String, name: String, pdk: Option<PathBu
     envelope.set("release_blockers", &blockers)?;
     envelope.set_completeness(rusteda_workspace::RawJson::new(&check_states(&manifest))?)?;
     envelope.set_scope(rusteda_workspace::RawJson::new(&BTreeMap::from([
-        ("pdk", format!("{} {} ({})", manifest.pdk.name, manifest.pdk.version, manifest.pdk.pinned_revision)),
-        ("pdk_matches_description", manifest.pdk.matches_description.to_string()),
-        ("layout", "the macro alone, not placed in a chip".to_string()),
+        (
+            "pdk",
+            format!(
+                "{} {} ({})",
+                manifest.pdk.name, manifest.pdk.version, manifest.pdk.pinned_revision
+            ),
+        ),
+        (
+            "pdk_matches_description",
+            manifest.pdk.matches_description.to_string(),
+        ),
+        (
+            "layout",
+            "the macro alone, not placed in a chip".to_string(),
+        ),
     ]))?)?;
     envelope.diagnostics = done.warnings;
     Ok(Outcome { envelope, code })
@@ -354,7 +483,13 @@ fn verify(workspace: PathBuf, base_rev: String, name: String, pdk: Option<PathBu
 
 /// Macro names of a revision: one per `manifest-<name>` table.
 fn macros(revision: &Revision) -> Vec<String> {
-    revision.meta().tables.keys().filter_map(|t| t.strip_prefix("manifest-")).map(str::to_string).collect()
+    revision
+        .meta()
+        .tables
+        .keys()
+        .filter_map(|t| t.strip_prefix("manifest-"))
+        .map(str::to_string)
+        .collect()
 }
 
 fn status(workspace: PathBuf, rev: String) -> Result<Outcome> {
@@ -365,16 +500,30 @@ fn status(workspace: PathBuf, rev: String) -> Result<Outcome> {
     for name in macros(&revision) {
         let manifest = read_manifest(&revision, &name)?;
         let mut entry = serde_json::Map::new();
-        entry.insert("metrics".into(), serde_json::Value::Object(numbers(&manifest.metrics).into_iter().collect()));
-        entry.insert("checks".into(), serde_json::to_value(check_states(&manifest)).map_err(|e| Error::internal(e.to_string()))?);
-        entry.insert("release_blockers".into(), serde_json::to_value(manifest.release_blockers()).map_err(|e| Error::internal(e.to_string()))?);
+        entry.insert(
+            "metrics".into(),
+            serde_json::Value::Object(numbers(&manifest.metrics).into_iter().collect()),
+        );
+        entry.insert(
+            "checks".into(),
+            serde_json::to_value(check_states(&manifest))
+                .map_err(|e| Error::internal(e.to_string()))?,
+        );
+        entry.insert(
+            "release_blockers".into(),
+            serde_json::to_value(manifest.release_blockers())
+                .map_err(|e| Error::internal(e.to_string()))?,
+        );
         list.insert(name, serde_json::Value::Object(entry));
     }
     let mut envelope = Envelope::new("rustsram status");
     envelope.workspace = Some(workspace.display().to_string());
     envelope.rev = Some(rev);
     envelope.set("macros", &list)?;
-    Ok(Outcome { envelope, code: exit::OK })
+    Ok(Outcome {
+        envelope,
+        code: exit::OK,
+    })
 }
 
 fn release(workspace: PathBuf, rev: String, name: String, out: PathBuf) -> Result<Outcome> {
@@ -391,14 +540,23 @@ fn release(workspace: PathBuf, rev: String, name: String, out: PathBuf) -> Resul
     envelope.set_completeness(rusteda_workspace::RawJson::new(&check_states(&manifest))?)?;
     if !blockers.is_empty() {
         // A macro that is not proven is not released, whatever the caller wants.
-        return Ok(Outcome { envelope, code: exit::NEGATIVE_VERDICT });
+        return Ok(Outcome {
+            envelope,
+            code: exit::NEGATIVE_VERDICT,
+        });
     }
     if out.exists() {
-        return Err(Error::input_rejected(format!("{} exists; a release is written to a new directory", out.display())));
+        return Err(Error::input_rejected(format!(
+            "{} exists; a release is written to a new directory",
+            out.display()
+        )));
     }
     fs::create_dir_all(&out).map_err(|e| Error::io(&out, e))?;
     let mut written = Vec::new();
-    for (table, into) in [(views_table(&name), None), (checks_table(&name), Some("evidence"))] {
+    for (table, into) in [
+        (views_table(&name), None),
+        (checks_table(&name), Some("evidence")),
+    ] {
         for (file, _) in revision.table_files(&table)? {
             let to = match into {
                 Some(sub) => out.join(sub).join(&file),
@@ -411,36 +569,90 @@ fn release(workspace: PathBuf, rev: String, name: String, out: PathBuf) -> Resul
             written.push(to.strip_prefix(&out).unwrap_or(&to).display().to_string());
         }
     }
-    write(&out.join(manifest_file(&name)), manifest.to_json().as_bytes())?;
+    write(
+        &out.join(manifest_file(&name)),
+        manifest.to_json().as_bytes(),
+    )?;
     written.push(manifest_file(&name));
     envelope.set("bundle", &out.display().to_string())?;
     envelope.set("files", &written)?;
     envelope.set("disclaimer", &manifest.disclaimer)?;
-    Ok(Outcome { envelope, code: exit::OK })
+    Ok(Outcome {
+        envelope,
+        code: exit::OK,
+    })
 }
 
 fn run(cli: Cli) -> (String, Result<Outcome>) {
     match cli.command {
         Command::Init { workspace } => ("rustsram init".into(), init(workspace)),
-        Command::Compile { workspace, base_rev, spec, tech, pdk_root } => ("rustsram compile".into(), compile(workspace, base_rev, spec, tech, pdk_root)),
-        Command::Verify { workspace, base_rev, name, pdk_root, threads, cycles, circuit_cycles, every_word, simulation_timeout_s, period_ps, mismatch_samples, skip_simulation } => {
-            let options = flow::VerifyOptions { threads, cycles, circuit: !skip_simulation, circuit_cycles, period_ps, mismatch_samples, every_word, simulation_timeout_s };
-            ("rustsram verify".into(), verify(workspace, base_rev, name, pdk_root, options))
+        Command::Compile {
+            workspace,
+            base_rev,
+            spec,
+            tech,
+            pdk_root,
+        } => (
+            "rustsram compile".into(),
+            compile(workspace, base_rev, spec, tech, pdk_root),
+        ),
+        Command::Verify {
+            workspace,
+            base_rev,
+            name,
+            pdk_root,
+            threads,
+            cycles,
+            circuit_cycles,
+            every_word,
+            simulation_timeout_s,
+            period_ps,
+            mismatch_samples,
+            skip_simulation,
+        } => {
+            let options = flow::VerifyOptions {
+                threads,
+                cycles,
+                circuit: !skip_simulation,
+                circuit_cycles,
+                period_ps,
+                mismatch_samples,
+                every_word,
+                simulation_timeout_s,
+            };
+            (
+                "rustsram verify".into(),
+                verify(workspace, base_rev, name, pdk_root, options),
+            )
         }
         Command::Status { workspace, rev } => ("rustsram status".into(), status(workspace, rev)),
-        Command::Release { workspace, rev, name, out } => ("rustsram release".into(), release(workspace, rev, name, out)),
+        Command::Release {
+            workspace,
+            rev,
+            name,
+            out,
+        } => (
+            "rustsram release".into(),
+            release(workspace, rev, name, out),
+        ),
     }
 }
 
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
-        Err(e) if e.kind() == clap::error::ErrorKind::DisplayHelp || e.kind() == clap::error::ErrorKind::DisplayVersion => {
+        Err(e)
+            if e.kind() == clap::error::ErrorKind::DisplayHelp
+                || e.kind() == clap::error::ErrorKind::DisplayVersion =>
+        {
             print!("{e}");
             return ExitCode::SUCCESS;
         }
         Err(e) => {
-            let envelope = Envelope::failure(TOOL, ErrorInfo::new(ErrorCode::Usage, e.to_string().trim_end().to_string()));
+            let envelope = Envelope::failure(
+                TOOL,
+                ErrorInfo::new(ErrorCode::Usage, e.to_string().trim_end().to_string()),
+            );
             println!("{}", envelope.to_json(JsonStyle::Pretty));
             return ExitCode::from(exit::REJECTED as u8);
         }

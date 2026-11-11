@@ -99,7 +99,8 @@ impl<'a> Tokens<'a> {
                 let end = if rest.starts_with(';') {
                     1
                 } else {
-                    rest.find(|c: char| c.is_whitespace() || c == ';').unwrap_or(rest.len())
+                    rest.find(|c: char| c.is_whitespace() || c == ';')
+                        .unwrap_or(rest.len())
                 };
                 items.push((&rest[..end], i + 1));
                 rest = &rest[end..];
@@ -113,7 +114,9 @@ impl<'a> Tokens<'a> {
     }
 
     fn line(&self) -> usize {
-        self.items.get(self.pos.min(self.items.len().saturating_sub(1))).map_or(0, |t| t.1)
+        self.items
+            .get(self.pos.min(self.items.len().saturating_sub(1)))
+            .map_or(0, |t| t.1)
     }
 
     fn next(&mut self) -> Result<&'a str, LefError> {
@@ -126,7 +129,10 @@ impl<'a> Tokens<'a> {
     }
 
     fn err<T>(&self, message: impl Into<String>) -> Result<T, LefError> {
-        Err(LefError { line: self.line(), message: message.into() })
+        Err(LefError {
+            line: self.line(),
+            message: message.into(),
+        })
     }
 
     fn skip_statement(&mut self) -> Result<(), LefError> {
@@ -136,7 +142,11 @@ impl<'a> Tokens<'a> {
 
     fn expect(&mut self, what: &str) -> Result<(), LefError> {
         let t = self.next()?;
-        if t == what { Ok(()) } else { self.err(format!("expected {what}, found {t}")) }
+        if t == what {
+            Ok(())
+        } else {
+            self.err(format!("expected {what}, found {t}"))
+        }
     }
 
     fn length(&mut self, dbu_per_um: i64) -> Result<Dbu, LefError> {
@@ -176,7 +186,14 @@ pub fn parse(
         }
         t.pos += 1;
         let name = t.next()?.to_string();
-        let mut m = LefMacro { name: name.clone(), class: String::new(), width: 0, height: 0, pins: Vec::new(), obs: Vec::new() };
+        let mut m = LefMacro {
+            name: name.clone(),
+            class: String::new(),
+            width: 0,
+            height: 0,
+            pins: Vec::new(),
+            obs: Vec::new(),
+        };
         loop {
             let tok = t.next()?;
             match tok {
@@ -203,7 +220,9 @@ pub fn parse(
                 }
                 "PIN" => m.pins.push(pin(&mut t, dbu_per_um)?),
                 "OBS" => m.obs = shapes(&mut t, dbu_per_um)?,
-                "FOREIGN" | "SYMMETRY" | "SITE" | "PROPERTY" | "EEQ" | "SOURCE" => t.skip_statement()?,
+                "FOREIGN" | "SYMMETRY" | "SITE" | "PROPERTY" | "EEQ" | "SOURCE" => {
+                    t.skip_statement()?
+                }
                 other => return t.err(format!("unsupported statement {other} in MACRO {name}")),
             }
         }
@@ -217,7 +236,12 @@ pub fn parse(
 
 fn pin(t: &mut Tokens<'_>, dbu_per_um: i64) -> Result<LefPin, LefError> {
     let name = t.next()?.to_string();
-    let mut p = LefPin { name: name.clone(), dir: PinDir::Input, use_: PinUse::Signal, shapes: Vec::new() };
+    let mut p = LefPin {
+        name: name.clone(),
+        dir: PinDir::Input,
+        use_: PinUse::Signal,
+        shapes: Vec::new(),
+    };
     loop {
         match t.next()? {
             "END" => {
@@ -244,12 +268,22 @@ fn pin(t: &mut Tokens<'_>, dbu_per_um: i64) -> Result<LefPin, LefError> {
                 t.expect(";")?;
             }
             "PORT" => p.shapes.extend(shapes(t, dbu_per_um)?),
-            "SHAPE" | "ANTENNAMODEL" | "ANTENNAGATEAREA" | "ANTENNADIFFAREA"
-            | "ANTENNAPARTIALMETALAREA" | "ANTENNAPARTIALMETALSIDEAREA" | "ANTENNAPARTIALCUTAREA"
-            | "ANTENNAMAXAREACAR" | "ANTENNAMAXSIDEAREACAR" | "ANTENNAMAXCUTCAR" | "TAPERRULE"
-            | "NETEXPR" | "SUPPLYSENSITIVITY" | "GROUNDSENSITIVITY" | "MUSTJOIN" | "PROPERTY" => {
-                t.skip_statement()?
-            }
+            "SHAPE"
+            | "ANTENNAMODEL"
+            | "ANTENNAGATEAREA"
+            | "ANTENNADIFFAREA"
+            | "ANTENNAPARTIALMETALAREA"
+            | "ANTENNAPARTIALMETALSIDEAREA"
+            | "ANTENNAPARTIALCUTAREA"
+            | "ANTENNAMAXAREACAR"
+            | "ANTENNAMAXSIDEAREACAR"
+            | "ANTENNAMAXCUTCAR"
+            | "TAPERRULE"
+            | "NETEXPR"
+            | "SUPPLYSENSITIVITY"
+            | "GROUNDSENSITIVITY"
+            | "MUSTJOIN"
+            | "PROPERTY" => t.skip_statement()?,
             other => return t.err(format!("unsupported statement {other} in PIN {name}")),
         }
     }
@@ -267,7 +301,9 @@ fn shapes(t: &mut Tokens<'_>, dbu_per_um: i64) -> Result<Vec<(String, Rect)>, Le
                 t.skip_statement()?;
             }
             "RECT" => {
-                let Some(l) = layer.clone() else { return t.err("RECT before LAYER") };
+                let Some(l) = layer.clone() else {
+                    return t.err("RECT before LAYER");
+                };
                 if t.peek() == Some("MASK") {
                     t.pos += 2;
                 }
@@ -281,7 +317,9 @@ fn shapes(t: &mut Tokens<'_>, dbu_per_um: i64) -> Result<Vec<(String, Rect)>, Le
                 out.push((l, r));
             }
             "POLYGON" => {
-                let Some(l) = layer.clone() else { return t.err("POLYGON before LAYER") };
+                let Some(l) = layer.clone() else {
+                    return t.err("POLYGON before LAYER");
+                };
                 let mut pts = Vec::new();
                 while t.peek() != Some(";") {
                     pts.push(Point::new(t.length(dbu_per_um)?, t.length(dbu_per_um)?));
@@ -350,10 +388,16 @@ END LIBRARY
         assert_eq!((m.width, m.height), (1440, 3780));
         assert_eq!(m.class, "CORE");
         let a = m.pin("A").unwrap();
-        assert_eq!(a.shapes, vec![("Metal1".to_string(), Rect::new(310, 1520, 625, 1850))]);
+        assert_eq!(
+            a.shapes,
+            vec![("Metal1".to_string(), Rect::new(310, 1520, 625, 1850))]
+        );
         let vdd = m.pin("VDD").unwrap();
         assert_eq!(vdd.use_, PinUse::Power);
-        assert_eq!(vdd.shapes.iter().map(|s| s.1.area()).sum::<i128>(), 1440 * 440 + 260 * 1325);
+        assert_eq!(
+            vdd.shapes.iter().map(|s| s.1.area()).sum::<i128>(),
+            1440 * 440 + 260 * 1325
+        );
         assert_eq!(m.obs.len(), 1);
     }
 

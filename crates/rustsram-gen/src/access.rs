@@ -42,7 +42,11 @@ pub struct Access {
 pub(crate) fn pad_size(tech: &Tech, index: usize) -> (Dbu, Dbu) {
     let layer = &tech.routing[index];
     let step = 2 * tech.manufacturing_grid.max(1);
-    let pitch_along = if layer.dir == rustsram_tech::Dir::Vertical { tech.grid.pitch_y } else { tech.grid.pitch_x };
+    let pitch_along = if layer.dir == rustsram_tech::Dir::Vertical {
+        tech.grid.pitch_y
+    } else {
+        tech.grid.pitch_x
+    };
     let longest = ((2 * pitch_along - layer.space) / step * step).max(step);
     let up = |v: Dbu| (v + step - 1) / step * step;
     let width = up((layer.min_area + longest - 1) / longest).max(layer.width);
@@ -52,11 +56,16 @@ pub(crate) fn pad_size(tech: &Tech, index: usize) -> (Dbu, Dbu) {
 
 /// The placement of an instance as a transformation of its cell.
 pub fn instance_trans(inst: &Instance, height: Dbu) -> Result<Trans, GenError> {
-    let loc = inst.loc.ok_or_else(|| GenError::Internal(format!("{} is not placed", inst.name)))?;
+    let loc = inst
+        .loc
+        .ok_or_else(|| GenError::Internal(format!("{} is not placed", inst.name)))?;
     match loc.orient {
         Orient::N => Ok(Trans::new(Orient::N, loc.x, loc.y)),
         Orient::FS => Ok(Trans::new(Orient::FS, loc.x, loc.y + height)),
-        other => Err(GenError::Internal(format!("{}: orientation {other:?} is not a row orientation", inst.name))),
+        other => Err(GenError::Internal(format!(
+            "{}: orientation {other:?} is not a row orientation",
+            inst.name
+        ))),
     }
 }
 
@@ -108,9 +117,20 @@ const MAX_RECTS: usize = 16_000_000;
 
 impl PinLayerIndex {
     /// Collects the pin-layer metal of every placed instance.
-    pub fn build(design: &Design, tech: &Tech, cells: &LeafLibrary, width: Dbu, height: Dbu) -> Result<Self, GenError> {
-        let layer = tech.routing.first().ok_or_else(|| GenError::Tech("no routing layer".into()))?;
-        let via = tech.via_above(0).ok_or_else(|| GenError::Tech("no cut above the pin layer".into()))?;
+    pub fn build(
+        design: &Design,
+        tech: &Tech,
+        cells: &LeafLibrary,
+        width: Dbu,
+        height: Dbu,
+    ) -> Result<Self, GenError> {
+        let layer = tech
+            .routing
+            .first()
+            .ok_or_else(|| GenError::Tech("no routing layer".into()))?;
+        let via = tech
+            .via_above(0)
+            .ok_or_else(|| GenError::Tech("no cut above the pin layer".into()))?;
         let bucket = 4 * tech.grid.pitch_x.max(tech.grid.pitch_y);
         let nbx = width / bucket + 1;
         let nby = height / bucket + 1;
@@ -157,20 +177,32 @@ impl PinLayerIndex {
         }
         index.shifts = index.shift_list();
         if via.size % 2 != 0 {
-            return Err(GenError::Tech(format!("{}: odd cut size cannot be centred on a track", via.name)));
+            return Err(GenError::Tech(format!(
+                "{}: odd cut size cannot be centred on a track",
+                via.name
+            )));
         }
         for (i, inst) in design.insts.iter().enumerate() {
-            let leaf = cells.get(&inst.cell).map_err(|e| GenError::Cells(e.to_string()))?;
+            let leaf = cells
+                .get(&inst.cell)
+                .map_err(|e| GenError::Cells(e.to_string()))?;
             let trans = instance_trans(inst, leaf.height)?;
             let start = index.metal.len() as u32;
             if let Some(rects) = leaf.metal.get(&layer.name) {
                 for (r, pin) in rects {
                     if index.metal.len() >= MAX_RECTS {
-                        return Err(GenError::Internal(format!("more than {MAX_RECTS} rectangles on {}", layer.name)));
+                        return Err(GenError::Internal(format!(
+                            "more than {MAX_RECTS} rectangles on {}",
+                            layer.name
+                        )));
                     }
                     let rect = trans.rect(r);
                     let id = index.metal.len() as u32;
-                    index.metal.push(Metal { rect, inst: i as u32, pin: pin.map_or(u32::MAX, |p| p as u32) });
+                    index.metal.push(Metal {
+                        rect,
+                        inst: i as u32,
+                        pin: pin.map_or(u32::MAX, |p| p as u32),
+                    });
                     let (bx0, by0, bx1, by1) = index.span(&rect);
                     for by in by0..=by1 {
                         for bx in bx0..=bx1 {
@@ -186,7 +218,12 @@ impl PinLayerIndex {
 
     fn span(&self, r: &Rect) -> (i64, i64, i64, i64) {
         let clamp = |v: Dbu, n: i64| (v.div_euclid(self.bucket)).clamp(0, n - 1);
-        (clamp(r.x0, self.nbx), clamp(r.y0, self.nby), clamp(r.x1, self.nbx), clamp(r.y1, self.nby))
+        (
+            clamp(r.x0, self.nbx),
+            clamp(r.y0, self.nby),
+            clamp(r.x1, self.nbx),
+            clamp(r.y1, self.nby),
+        )
     }
 
     /// Whether the union of `rects` covers `target`.
@@ -208,10 +245,20 @@ impl PinLayerIndex {
                 }
                 let (x0, x1) = (t.x0.max(r.x0), t.x1.min(r.x1));
                 if t.y0 < r.y0 {
-                    next.push(Rect { x0, x1, y0: t.y0, y1: r.y0 });
+                    next.push(Rect {
+                        x0,
+                        x1,
+                        y0: t.y0,
+                        y1: r.y0,
+                    });
                 }
                 if t.y1 > r.y1 {
-                    next.push(Rect { x0, x1, y0: r.y1, y1: t.y1 });
+                    next.push(Rect {
+                        x0,
+                        x1,
+                        y0: r.y1,
+                        y1: t.y1,
+                    });
                 }
             }
             todo = next;
@@ -228,7 +275,11 @@ impl PinLayerIndex {
     /// be a notch, a corner contact a pinch). The landing must merge with the pin over at
     /// least the minimum width.
     fn patch_fits(&self, patch: &Rect, own: &[Rect], inst: u32, pin: u32) -> bool {
-        let joined = own.iter().any(|r| patch.intersection(r).is_some_and(|i| i.width().max(i.height()) >= self.width && i.width().min(i.height()) > 0));
+        let joined = own.iter().any(|r| {
+            patch.intersection(r).is_some_and(|i| {
+                i.width().max(i.height()) >= self.width && i.width().min(i.height()) > 0
+            })
+        });
         if !joined {
             return false;
         }
@@ -245,7 +296,9 @@ impl PinLayerIndex {
                             continue;
                         }
                         if m.inst == inst && m.pin == pin && d == 0 {
-                            let i = part.intersection(&m.rect).expect("touching rectangles intersect");
+                            let i = part
+                                .intersection(&m.rect)
+                                .expect("touching rectangles intersect");
                             if i.width() > 0 || i.height() > 0 {
                                 continue;
                             }
@@ -261,7 +314,11 @@ impl PinLayerIndex {
     /// The accesses of pin `pin` (index into the cell abstract) of instance `inst`.
     pub fn accesses(&self, inst: u32, pin: u32) -> Vec<Access> {
         let (start, end) = self.ranges[inst as usize];
-        let own: Vec<Rect> = self.metal[start as usize..end as usize].iter().filter(|m| m.pin == pin).map(|m| m.rect).collect();
+        let own: Vec<Rect> = self.metal[start as usize..end as usize]
+            .iter()
+            .filter(|m| m.pin == pin)
+            .map(|m| m.rect)
+            .collect();
         let Some(bbox) = own.iter().copied().reduce(|a, b| a.union(&b)) else {
             return Vec::new();
         };
@@ -275,31 +332,69 @@ impl PinLayerIndex {
         let mut out = Vec::new();
         for iy in iy0..=iy1 {
             for ix in ix0..=ix1 {
-                let (cx, cy) = (self.off_x + ix * self.pitch_x, self.off_y + iy * self.pitch_y);
-                let landings = [Rect::centered(cx, cy, long, short), Rect::centered(cx, cy, short, long)];
+                let (cx, cy) = (
+                    self.off_x + ix * self.pitch_x,
+                    self.off_y + iy * self.pitch_y,
+                );
+                let landings = [
+                    Rect::centered(cx, cy, long, short),
+                    Rect::centered(cx, cy, short, long),
+                ];
                 if landings.iter().any(|l| Self::covered(*l, &own)) {
-                    out.push(Access { ix: ix as u32, iy: iy as u32, patch: None, dx: 0, dy: 0, cost: 0.0 });
-                } else if let Some(patch) = landings.iter().find(|l| self.patch_fits(l, &own, inst, pin)) {
-                    out.push(Access { ix: ix as u32, iy: iy as u32, patch: Some(*patch), dx: 0, dy: 0, cost: 0.5 });
+                    out.push(Access {
+                        ix: ix as u32,
+                        iy: iy as u32,
+                        patch: None,
+                        dx: 0,
+                        dy: 0,
+                        cost: 0.0,
+                    });
+                } else if let Some(patch) = landings
+                    .iter()
+                    .find(|l| self.patch_fits(l, &own, inst, pin))
+                {
+                    out.push(Access {
+                        ix: ix as u32,
+                        iy: iy as u32,
+                        patch: Some(*patch),
+                        dx: 0,
+                        dy: 0,
+                        cost: 0.5,
+                    });
                 } else {
                     // A cut shifted off the track, by as little as possible, that the pin
                     // metal contains.
                     // The answer depends only on the pin metal as seen from the node, which
                     // repeats for every instance of the cell in the same orientation.
-                    let key: Vec<Rect> = own.iter().map(|r| Rect::new(r.x0 - cx, r.y0 - cy, r.x1 - cx, r.y1 - cy)).collect();
+                    let key: Vec<Rect> = own
+                        .iter()
+                        .map(|r| Rect::new(r.x0 - cx, r.y0 - cy, r.x1 - cx, r.y1 - cy))
+                        .collect();
                     let cached = self.shift_cache.borrow().get(&key).copied();
                     let shift = match cached {
                         Some(shift) => shift,
                         None => {
                             let shift = self.shifts.iter().copied().find(|&(dx, dy)| {
-                                [Rect::centered(dx, dy, long, short), Rect::centered(dx, dy, short, long)].iter().any(|l| Self::covered(*l, &key))
+                                [
+                                    Rect::centered(dx, dy, long, short),
+                                    Rect::centered(dx, dy, short, long),
+                                ]
+                                .iter()
+                                .any(|l| Self::covered(*l, &key))
                             });
                             self.shift_cache.borrow_mut().insert(key, shift);
                             shift
                         }
                     };
                     if let Some((dx, dy)) = shift {
-                        out.push(Access { ix: ix as u32, iy: iy as u32, patch: None, dx, dy, cost: 0.25 });
+                        out.push(Access {
+                            ix: ix as u32,
+                            iy: iy as u32,
+                            patch: None,
+                            dx,
+                            dy,
+                            cost: 0.25,
+                        });
                     }
                 }
             }
@@ -310,8 +405,13 @@ impl PinLayerIndex {
     /// Offsets of a cut from its node that the layer above allows, nearest first, without
     /// the centred position.
     fn shift_list(&self) -> Vec<(Dbu, Dbu)> {
-        let (up, down, ny) = (self.max_shift.0 / self.step, self.max_shift.1 / self.step, self.max_slide / self.step);
-        let mut all: Vec<(Dbu, Dbu)> = Vec::with_capacity(((up + down + 1) * (2 * ny + 1)) as usize);
+        let (up, down, ny) = (
+            self.max_shift.0 / self.step,
+            self.max_shift.1 / self.step,
+            self.max_slide / self.step,
+        );
+        let mut all: Vec<(Dbu, Dbu)> =
+            Vec::with_capacity(((up + down + 1) * (2 * ny + 1)) as usize);
         for i in -down..=up {
             for j in -ny..=ny {
                 if (i, j) != (0, 0) {
@@ -326,7 +426,11 @@ impl PinLayerIndex {
     /// Pin-layer rectangles of the given pin of an instance.
     pub fn pin_metal(&self, inst: u32, pin: u32) -> Vec<Rect> {
         let (start, end) = self.ranges[inst as usize];
-        self.metal[start as usize..end as usize].iter().filter(|m| m.pin == pin).map(|m| m.rect).collect()
+        self.metal[start as usize..end as usize]
+            .iter()
+            .filter(|m| m.pin == pin)
+            .map(|m| m.rect)
+            .collect()
     }
 }
 
@@ -338,8 +442,14 @@ mod tests {
     fn coverage_needs_the_whole_target() {
         let t = Rect::new(0, 0, 290, 210);
         assert!(PinLayerIndex::covered(t, &[Rect::new(-10, -10, 300, 220)]));
-        assert!(PinLayerIndex::covered(t, &[Rect::new(0, 0, 150, 210), Rect::new(150, 0, 290, 210)]));
-        assert!(!PinLayerIndex::covered(t, &[Rect::new(0, 0, 150, 210), Rect::new(160, 0, 290, 210)]));
+        assert!(PinLayerIndex::covered(
+            t,
+            &[Rect::new(0, 0, 150, 210), Rect::new(150, 0, 290, 210)]
+        ));
+        assert!(!PinLayerIndex::covered(
+            t,
+            &[Rect::new(0, 0, 150, 210), Rect::new(160, 0, 290, 210)]
+        ));
         assert!(!PinLayerIndex::covered(t, &[]));
     }
 }

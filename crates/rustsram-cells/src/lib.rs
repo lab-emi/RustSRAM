@@ -106,10 +106,16 @@ impl LeafLibrary {
     pub fn load_stdcells(tech: &Tech, pdk_root: &Path) -> Result<Self, CellError> {
         let gds_path = pdk_root.join(&tech.stdcells.gds);
         let lef_path = pdk_root.join(&tech.stdcells.lef);
-        let (layout, units) = gds::read_file(&gds_path, GDS_BUDGET)
-            .map_err(|source| CellError::Gds { path: gds_path.display().to_string(), source })?;
+        let (layout, units) =
+            gds::read_file(&gds_path, GDS_BUDGET).map_err(|source| CellError::Gds {
+                path: gds_path.display().to_string(),
+                source,
+            })?;
         let size = fs::metadata(&lef_path)
-            .map_err(|source| CellError::Io { path: lef_path.display().to_string(), source })?
+            .map_err(|source| CellError::Io {
+                path: lef_path.display().to_string(),
+                source,
+            })?
             .len();
         if size > LEF_BUDGET {
             return Err(CellError::Cell {
@@ -117,10 +123,14 @@ impl LeafLibrary {
                 message: format!("LEF of {size} bytes exceeds the budget of {LEF_BUDGET}"),
             });
         }
-        let text = fs::read_to_string(&lef_path)
-            .map_err(|source| CellError::Io { path: lef_path.display().to_string(), source })?;
-        let macros = lef::parse(&text, tech.dbu_per_um, 4096)
-            .map_err(|source| CellError::Lef { path: lef_path.display().to_string(), source })?;
+        let text = fs::read_to_string(&lef_path).map_err(|source| CellError::Io {
+            path: lef_path.display().to_string(),
+            source,
+        })?;
+        let macros = lef::parse(&text, tech.dbu_per_um, 4096).map_err(|source| CellError::Lef {
+            path: lef_path.display().to_string(),
+            source,
+        })?;
         let expected = 1e-6 / tech.dbu_per_um as f64;
         if (units.meters_per_dbu - expected).abs() > expected * 1e-9 {
             return Err(CellError::Cell {
@@ -140,15 +150,31 @@ impl LeafLibrary {
             for layer in &tech.routing {
                 let rects = layout
                     .flat_rects(id, tech.drawing(&layer.name), METAL_RECTS_PER_CELL)
-                    .map_err(|message| CellError::Cell { cell: name.clone(), message })?;
+                    .map_err(|message| CellError::Cell {
+                        cell: name.clone(),
+                        message,
+                    })?;
                 if rects.is_empty() {
                     continue;
                 }
                 metal.insert(layer.name.clone(), assign_pins(&rects, &lef, &layer.name));
             }
-            cells.insert(name.clone(), LeafCell { name, width: lef.width, height: lef.height, lef, metal });
+            cells.insert(
+                name.clone(),
+                LeafCell {
+                    name,
+                    width: lef.width,
+                    height: lef.height,
+                    lef,
+                    metal,
+                },
+            );
         }
-        Ok(Self { layout, units, cells })
+        Ok(Self {
+            layout,
+            units,
+            cells,
+        })
     }
 
     /// The named cell.
@@ -175,16 +201,32 @@ pub struct KitLibrary {
 impl KitLibrary {
     /// Loads the kit a technology describes from the PDK installed at `pdk_root`.
     pub fn load(tech: &Tech, pdk_root: &Path) -> Result<Self, CellError> {
-        let kit = tech.bitcell_kit.as_ref().ok_or_else(|| CellError::Cell { cell: String::new(), message: format!("{} describes no bitcell kit", tech.name) })?;
+        let kit = tech.bitcell_kit.as_ref().ok_or_else(|| CellError::Cell {
+            cell: String::new(),
+            message: format!("{} describes no bitcell kit", tech.name),
+        })?;
         let path = pdk_root.join(&kit.gds);
-        let (layout, units) = gds::read_file(&path, GDS_BUDGET).map_err(|source| CellError::Gds { path: path.display().to_string(), source })?;
+        let (layout, units) =
+            gds::read_file(&path, GDS_BUDGET).map_err(|source| CellError::Gds {
+                path: path.display().to_string(),
+                source,
+            })?;
         let expected = 1e-6 / tech.dbu_per_um as f64;
         if (units.meters_per_dbu - expected).abs() > expected * 1e-9 {
-            return Err(CellError::Cell { cell: String::new(), message: format!("GDS database unit {} m differs from the technology's {expected} m", units.meters_per_dbu) });
+            return Err(CellError::Cell {
+                cell: String::new(),
+                message: format!(
+                    "GDS database unit {} m differs from the technology's {expected} m",
+                    units.meters_per_dbu
+                ),
+            });
         }
         for name in [&kit.block, &kit.edge, &kit.power] {
             if layout.id(name).is_none() {
-                return Err(CellError::Cell { cell: name.clone(), message: format!("not in {}", path.display()) });
+                return Err(CellError::Cell {
+                    cell: name.clone(),
+                    message: format!("not in {}", path.display()),
+                });
             }
         }
         Ok(Self { layout })
@@ -195,22 +237,64 @@ impl KitLibrary {
     ///
     /// Blocks tile at the kit's pitch; an edge cell ends every row of blocks on the left
     /// and, mirrored, on the right; power cells cover the blocks in groups from the left.
-    pub fn add_array(&self, tech: &Tech, target: &mut Library, name: &str, geometry: &ArrayGeometry) -> Result<CellId, CellError> {
-        let kit = tech.bitcell_kit.as_ref().ok_or_else(|| CellError::Cell { cell: name.to_string(), message: "no bitcell kit".into() })?;
+    pub fn add_array(
+        &self,
+        tech: &Tech,
+        target: &mut Library,
+        name: &str,
+        geometry: &ArrayGeometry,
+    ) -> Result<CellId, CellError> {
+        let kit = tech.bitcell_kit.as_ref().ok_or_else(|| CellError::Cell {
+            cell: name.to_string(),
+            message: "no bitcell kit".into(),
+        })?;
         if target.id(name).is_some() {
-            return Err(CellError::Cell { cell: name.to_string(), message: "already in the layout".into() });
+            return Err(CellError::Cell {
+                cell: name.to_string(),
+                message: "already in the layout".into(),
+            });
         }
-        let mut import = |cell: &str| target.import(&self.layout, cell).ok_or_else(|| CellError::Cell { cell: cell.to_string(), message: "not in the kit".into() });
+        let mut import = |cell: &str| {
+            target
+                .import(&self.layout, cell)
+                .ok_or_else(|| CellError::Cell {
+                    cell: cell.to_string(),
+                    message: "not in the kit".into(),
+                })
+        };
         let (block, edge, power) = (import(&kit.block)?, import(&kit.edge)?, import(&kit.power)?);
         let [nx, ny] = geometry.blocks;
         let [px, py] = kit.block_pitch;
-        let rows = |cols: u32, col_step: Dbu| Some(Array { cols, rows: ny, col_step: Point::new(col_step, 0), row_step: Point::new(0, py) });
+        let rows = |cols: u32, col_step: Dbu| {
+            Some(Array {
+                cols,
+                rows: ny,
+                col_step: Point::new(col_step, 0),
+                row_step: Point::new(0, py),
+            })
+        };
         let mut cell = Cell::new(name);
-        cell.insts.push(Inst { cell: block, trans: Trans::shift(0, 0), array: rows(nx, px) });
-        cell.insts.push(Inst { cell: edge, trans: Trans::shift(0, 0), array: rows(1, px) });
-        cell.insts.push(Inst { cell: edge, trans: Trans::new(Orient::FN, px * nx as Dbu, 0), array: rows(1, px) });
+        cell.insts.push(Inst {
+            cell: block,
+            trans: Trans::shift(0, 0),
+            array: rows(nx, px),
+        });
+        cell.insts.push(Inst {
+            cell: edge,
+            trans: Trans::shift(0, 0),
+            array: rows(1, px),
+        });
+        cell.insts.push(Inst {
+            cell: edge,
+            trans: Trans::new(Orient::FN, px * nx as Dbu, 0),
+            array: rows(1, px),
+        });
         let groups = nx / kit.power_blocks;
-        cell.insts.push(Inst { cell: power, trans: Trans::shift(0, 0), array: rows(groups, px * kit.power_blocks as Dbu) });
+        cell.insts.push(Inst {
+            cell: power,
+            trans: Trans::shift(0, 0),
+            array: rows(groups, px * kit.power_blocks as Dbu),
+        });
         Ok(target.add(cell))
     }
 }
@@ -256,18 +340,29 @@ mod tests {
     #[ignore = "needs the installed PDK"]
     fn sg13g2_stdcells_load_with_pin_metal() {
         let root = std::env::var("RUSTSRAM_PDK_ROOT").expect("RUSTSRAM_PDK_ROOT");
-        let tech = Tech::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tech/ihp-sg13g2.toml")).unwrap();
+        let tech =
+            Tech::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tech/ihp-sg13g2.toml"))
+                .unwrap();
         let lib = LeafLibrary::load_stdcells(&tech, Path::new(&root)).unwrap();
         let inv = lib.get("sg13g2_inv_1").unwrap();
         assert_eq!((inv.width, inv.height), (1440, 3780));
         let m1 = &inv.metal["Metal1"];
         let y = inv.pin_index("Y").unwrap();
-        assert!(m1.iter().any(|(r, p)| *p == Some(y) && *r == Rect::new(855, 610, 1085, 3175)));
+        assert!(
+            m1.iter()
+                .any(|(r, p)| *p == Some(y) && *r == Rect::new(855, 610, 1085, 3175))
+        );
         // Every role of the description resolves to a cell with those pins.
         for (role, binding) in &tech.stdcells.roles {
-            let cell = lib.get(&binding.cell).unwrap_or_else(|e| panic!("{role}: {e}"));
+            let cell = lib
+                .get(&binding.cell)
+                .unwrap_or_else(|e| panic!("{role}: {e}"));
             for pin in binding.pins.values() {
-                assert!(cell.pin_index(pin).is_some(), "{role}: {} has no pin {pin}", cell.name);
+                assert!(
+                    cell.pin_index(pin).is_some(),
+                    "{role}: {} has no pin {pin}",
+                    cell.name
+                );
             }
         }
         // The whole library survives a write and a read.

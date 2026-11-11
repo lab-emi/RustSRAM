@@ -103,11 +103,13 @@ impl std::str::FromStr for Ports {
         }
         let body = s.strip_suffix('w').ok_or_else(bad)?;
         let (r, w) = body.split_once('r').ok_or_else(bad)?;
-        let digits = |t: &str| !t.is_empty() && t.len() <= 2 && t.bytes().all(|b| b.is_ascii_digit());
+        let digits =
+            |t: &str| !t.is_empty() && t.len() <= 2 && t.bytes().all(|b| b.is_ascii_digit());
         if !digits(r) || !digits(w) {
             return Err(bad());
         }
-        let (read, write): (u32, u32) = (r.parse().map_err(|_| bad())?, w.parse().map_err(|_| bad())?);
+        let (read, write): (u32, u32) =
+            (r.parse().map_err(|_| bad())?, w.parse().map_err(|_| bad())?);
         if read == 0 || write == 0 {
             return Err(bad());
         }
@@ -208,17 +210,25 @@ pub struct Organisation {
 impl MemorySpec {
     /// Reads a specification from TOML text and validates it.
     pub fn from_toml(text: &str) -> Result<Self, SpecError> {
-        let spec: MemorySpec = toml::from_str(text)
-            .map_err(|e| SpecError { field: "file", message: e.to_string() })?;
+        let spec: MemorySpec = toml::from_str(text).map_err(|e| SpecError {
+            field: "file",
+            message: e.to_string(),
+        })?;
         spec.validate()?;
         Ok(spec)
     }
 
     /// Reads a specification from a file of at most 64 KiB and validates it.
     pub fn from_file(path: &Path) -> Result<Self, SpecError> {
-        let io = |e: std::io::Error| SpecError { field: "file", message: format!("{}: {e}", path.display()) };
+        let io = |e: std::io::Error| SpecError {
+            field: "file",
+            message: format!("{}: {e}", path.display()),
+        };
         if std::fs::metadata(path).map_err(io)?.len() > 64 * 1024 {
-            return Err(SpecError { field: "file", message: "larger than 64 KiB".into() });
+            return Err(SpecError {
+                field: "file",
+                message: "larger than 64 KiB".into(),
+            });
         }
         Self::from_toml(&std::fs::read_to_string(path).map_err(io)?)
     }
@@ -233,13 +243,31 @@ impl MemorySpec {
         let err = |field: &'static str, message: String| Err(SpecError { field, message });
         let name_ok = !self.name.is_empty()
             && self.name.len() <= 64
-            && self.name.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
-            && self.name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+            && self
+                .name
+                .bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_alphabetic())
+            && self
+                .name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_');
         if !name_ok {
-            return err("name", "must be 1 to 64 characters of [A-Za-z0-9_] starting with a letter".into());
+            return err(
+                "name",
+                "must be 1 to 64 characters of [A-Za-z0-9_] starting with a letter".into(),
+            );
         }
-        if self.pdk.is_empty() || !self.pdk.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
-            return err("pdk", "must name a technology description, e.g. ihp-sg13g2".into());
+        if self.pdk.is_empty()
+            || !self
+                .pdk
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return err(
+                "pdk",
+                "must name a technology description, e.g. ihp-sg13g2".into(),
+            );
         }
         if self.words < 2 {
             return err("words", "at least 2".into());
@@ -251,25 +279,44 @@ impl MemorySpec {
             return err("column_mux", "1, 2, 4, 8 or 16".into());
         }
         if !self.words.is_multiple_of(self.column_mux) {
-            return err("column_mux", format!("must divide the {} words", self.words));
+            return err(
+                "column_mux",
+                format!("must divide the {} words", self.words),
+            );
         }
         if self.write_mask == WriteMask::Byte && !self.width.is_multiple_of(8) {
-            return err("write_mask", "byte mask needs a width that is a multiple of 8".into());
+            return err(
+                "write_mask",
+                "byte mask needs a width that is a multiple of 8".into(),
+            );
         }
         let bits = self.words as u64 * self.width as u64;
         match self.product {
             Product::Regfile => {
                 let Ports::ReadWrite { read, write } = self.ports else {
-                    return err("ports", "a register file has separate read and write ports: <N>r<M>w".into());
+                    return err(
+                        "ports",
+                        "a register file has separate read and write ports: <N>r<M>w".into(),
+                    );
                 };
                 if read > limits::READ_PORTS || write > limits::WRITE_PORTS {
                     return err(
                         "ports",
-                        format!("at most {} read and {} write ports", limits::READ_PORTS, limits::WRITE_PORTS),
+                        format!(
+                            "at most {} read and {} write ports",
+                            limits::READ_PORTS,
+                            limits::WRITE_PORTS
+                        ),
                     );
                 }
                 if bits > limits::REGFILE_BITS {
-                    return err("words", format!("a register file holds at most {} bits; use product = \"sram\"", limits::REGFILE_BITS));
+                    return err(
+                        "words",
+                        format!(
+                            "a register file holds at most {} bits; use product = \"sram\"",
+                            limits::REGFILE_BITS
+                        ),
+                    );
                 }
             }
             Product::Sram => {
@@ -338,7 +385,16 @@ mod tests {
         assert_eq!(spec.column_mux, 1);
         assert_eq!(spec.write_mask, WriteMask::None);
         let org = spec.organisation();
-        assert_eq!((org.rows, org.columns, org.addr_bits, org.mask_bits, org.bits), (32, 32, 5, 0, 1024));
+        assert_eq!(
+            (
+                org.rows,
+                org.columns,
+                org.addr_bits,
+                org.mask_bits,
+                org.bits
+            ),
+            (32, 32, 5, 0, 1024)
+        );
         let again = MemorySpec::from_toml(&spec.to_toml()).unwrap();
         assert_eq!(again, spec);
     }
@@ -361,13 +417,47 @@ mod tests {
             ("words", Box::new(|s| s.words = 1)),
             ("width", Box::new(|s| s.width = 0)),
             ("column_mux", Box::new(|s| s.column_mux = 3)),
-            ("column_mux", Box::new(|s| { s.words = 6; s.column_mux = 4 })),
-            ("write_mask", Box::new(|s| { s.width = 12; s.write_mask = WriteMask::Byte })),
+            (
+                "column_mux",
+                Box::new(|s| {
+                    s.words = 6;
+                    s.column_mux = 4
+                }),
+            ),
+            (
+                "write_mask",
+                Box::new(|s| {
+                    s.width = 12;
+                    s.write_mask = WriteMask::Byte
+                }),
+            ),
             ("ports", Box::new(|s| s.ports = Ports::Rw1)),
-            ("ports", Box::new(|s| s.ports = Ports::ReadWrite { read: 5, write: 1 })),
-            ("words", Box::new(|s| { s.words = 1024; s.width = 64 })),
-            ("ports", Box::new(|s| { s.product = Product::Sram; s.ports = Ports::ReadWrite { read: 2, write: 1 } })),
-            ("words", Box::new(|s| { s.product = Product::Sram; s.ports = Ports::Rw1; s.words = 48 })),
+            (
+                "ports",
+                Box::new(|s| s.ports = Ports::ReadWrite { read: 5, write: 1 }),
+            ),
+            (
+                "words",
+                Box::new(|s| {
+                    s.words = 1024;
+                    s.width = 64
+                }),
+            ),
+            (
+                "ports",
+                Box::new(|s| {
+                    s.product = Product::Sram;
+                    s.ports = Ports::ReadWrite { read: 2, write: 1 }
+                }),
+            ),
+            (
+                "words",
+                Box::new(|s| {
+                    s.product = Product::Sram;
+                    s.ports = Ports::Rw1;
+                    s.words = 48
+                }),
+            ),
         ];
         for (field, change) in cases {
             let mut spec = rf();
@@ -378,8 +468,15 @@ mod tests {
 
     #[test]
     fn unknown_keys_and_port_strings_are_rejected() {
-        assert!(MemorySpec::from_toml("name='a'\nproduct='regfile'\npdk='x'\nwords=4\nwidth=4\nports='1r1w'\nbist=true").is_err());
-        for bad in ["", "rw", "0r1w", "1r0w", "1r1", "r1w", "1w1r", "100r1w", "+1r1w"] {
+        assert!(
+            MemorySpec::from_toml(
+                "name='a'\nproduct='regfile'\npdk='x'\nwords=4\nwidth=4\nports='1r1w'\nbist=true"
+            )
+            .is_err()
+        );
+        for bad in [
+            "", "rw", "0r1w", "1r0w", "1r1", "r1w", "1w1r", "100r1w", "+1r1w",
+        ] {
             assert!(bad.parse::<Ports>().is_err(), "{bad}");
         }
         assert_eq!("1r1w".parse::<Ports>().unwrap().to_string(), "1r1w");

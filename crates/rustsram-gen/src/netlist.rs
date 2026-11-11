@@ -188,8 +188,22 @@ impl Design {
         };
         d.vdd = d.net(power);
         d.vss = d.net(ground);
-        d.ports.push(Port { name: power.into(), dir: PortDir::Inout, kind: PortKind::Power, net: d.vdd, bus: None, hint: PinHint::None });
-        d.ports.push(Port { name: ground.into(), dir: PortDir::Inout, kind: PortKind::Ground, net: d.vss, bus: None, hint: PinHint::None });
+        d.ports.push(Port {
+            name: power.into(),
+            dir: PortDir::Inout,
+            kind: PortKind::Power,
+            net: d.vdd,
+            bus: None,
+            hint: PinHint::None,
+        });
+        d.ports.push(Port {
+            name: ground.into(),
+            dir: PortDir::Inout,
+            kind: PortKind::Ground,
+            net: d.vss,
+            bus: None,
+            hint: PinHint::None,
+        });
         d
     }
 
@@ -212,7 +226,14 @@ impl Design {
     /// Adds a scalar port and returns its net.
     pub fn port(&mut self, name: &str, dir: PortDir, kind: PortKind, hint: PinHint) -> NetId {
         let net = self.net(name);
-        self.ports.push(Port { name: name.into(), dir, kind, net, bus: None, hint });
+        self.ports.push(Port {
+            name: name.into(),
+            dir,
+            kind,
+            net,
+            bus: None,
+            hint,
+        });
         net
     }
 
@@ -220,14 +241,33 @@ impl Design {
     pub fn bus_port(&mut self, bus: &str, index: u32, dir: PortDir, hint: PinHint) -> NetId {
         let name = format!("{bus}[{index}]");
         let net = self.net(&name);
-        self.ports.push(Port { name, dir, kind: PortKind::Signal, net, bus: Some((bus.into(), index)), hint });
+        self.ports.push(Port {
+            name,
+            dir,
+            kind: PortKind::Signal,
+            net,
+            bus: Some((bus.into(), index)),
+            hint,
+        });
         net
     }
 
     /// Adds an instance.
-    pub fn inst(&mut self, name: String, cell: &str, zone: Zone, pins: Vec<(String, NetId)>) -> InstId {
+    pub fn inst(
+        &mut self,
+        name: String,
+        cell: &str,
+        zone: Zone,
+        pins: Vec<(String, NetId)>,
+    ) -> InstId {
         let id = InstId(self.insts.len() as u32);
-        self.insts.push(Instance { name, cell: cell.to_string(), pins, zone, loc: None });
+        self.insts.push(Instance {
+            name,
+            cell: cell.to_string(),
+            pins,
+            zone,
+            loc: None,
+        });
         id
     }
 

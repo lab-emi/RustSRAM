@@ -24,12 +24,22 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let pdk_root = PathBuf::from(&args[1]);
     let out = PathBuf::from(&args[2]);
-    let (words, width, mux): (u32, u32, u32) = (args[3].parse().unwrap(), args[4].parse().unwrap(), args[5].parse().unwrap());
+    let (words, width, mux): (u32, u32, u32) = (
+        args[3].parse().unwrap(),
+        args[4].parse().unwrap(),
+        args[5].parse().unwrap(),
+    );
     let period_ps: f64 = args[6].parse().unwrap();
     let corners: Vec<&str> = args[7].split(',').collect();
     let cycles: u32 = args.get(8).map_or(12, |c| c.parse().unwrap());
-    let extra = args.get(9).cloned().unwrap_or_default().replace("\\n", "\n");
-    let tech = Tech::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tech/ihp-sg13g2.toml")).unwrap();
+    let extra = args
+        .get(9)
+        .cloned()
+        .unwrap_or_default()
+        .replace("\\n", "\n");
+    let tech =
+        Tech::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tech/ihp-sg13g2.toml"))
+            .unwrap();
     let name = format!("sram_{words}x{width}_mux{mux}");
     let spec = MemorySpec::from_toml(&format!(
         "name = \"{name}\"\nproduct = \"sram\"\npdk = \"ihp-sg13g2\"\nwords = {words}\nwidth = {width}\nports = \"1rw\"\ncolumn_mux = {mux}\n{extra}"
@@ -46,28 +56,101 @@ fn main() {
     let kit = tech.bitcell_kit.as_ref().unwrap();
     fs::create_dir_all(&out).unwrap();
     let (power, ground) = (tech.stdcells.power.as_str(), tech.stdcells.ground.as_str());
-    let array = spice::kit_array(kit, &sram.array_cell(), sram.rows, sram.array_columns(), power, ground, KitView::Schematic { bitline_f: 0.3e-15, wordline_f: 0.5e-15 });
+    let array = spice::kit_array(
+        kit,
+        &sram.array_cell(),
+        sram.rows,
+        sram.array_columns(),
+        power,
+        ground,
+        KitView::Schematic {
+            bitline_f: 0.3e-15,
+            wordline_f: 0.5e-15,
+        },
+    );
     let library = fs::read_to_string(pdk_root.join(&tech.stdcells.spice)).unwrap();
-    let netlist = spice::standalone_with(&sram.design, &library, power, ground, &format!("{name}: schematic"), &array).unwrap();
+    let netlist = spice::standalone_with(
+        &sram.design,
+        &library,
+        power,
+        ground,
+        &format!("{name}: schematic"),
+        &array,
+    )
+    .unwrap();
     let dut = out.join(format!("{name}.spice"));
     fs::write(&dut, &netlist).unwrap();
-    let devices = netlist.lines().filter(|l| l.starts_with(['X', 'M'])).count();
-    println!("{name}: {} rows x {} columns, {} cells, netlist {}", sram.rows, sram.array_columns(), sram.design.insts.len(), dut.display());
+    let devices = netlist
+        .lines()
+        .filter(|l| l.starts_with(['X', 'M']))
+        .count();
+    println!(
+        "{name}: {} rows x {} columns, {} cells, netlist {}",
+        sram.rows,
+        sram.array_columns(),
+        sram.design.insts.len(),
+        dut.display()
+    );
 
     // Stimulus: the model's vectors on a few words.
     let focus = verilog::focus_words(&spec);
-    let vectors = circuit::vectors(&spec, &sram.design, &out.join("vectors"), cycles, 1, Some(&focus)).unwrap();
+    let vectors = circuit::vectors(
+        &spec,
+        &sram.design,
+        &out.join("vectors"),
+        cycles,
+        1,
+        Some(&focus),
+    )
+    .unwrap();
     // The schematic stands in for an extracted netlist: same pins, hierarchical body.
     // The supplies are global nodes of the schematic.
-    let pins: Vec<(String, String)> = sram.design.ports.iter().enumerate().map(|(i, p)| (p.name.clone(), format!("p{i}"))).collect();
-    let post = PostLayout { name: name.clone(), pins, lines: Vec::new(), devices, capacitors: 0, capacitance_f: 0.0 };
-    let timeline = Timeline { period: period_ps * 1e-12, slew: tech.simulation.input_slew_ps * 1e-12 };
-    let probes: Vec<String> = ["n_go", "n_pre", "n_wlen_b", "n_wl0", "n_blt0", "n_blc0", "n_rstb", "n_finished", "n_q0", "n_hold_b", "n_drive_b"].iter().map(|n| format!("v(xdut.{n})")).collect();
+    let pins: Vec<(String, String)> = sram
+        .design
+        .ports
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (p.name.clone(), format!("p{i}")))
+        .collect();
+    let post = PostLayout {
+        name: name.clone(),
+        pins,
+        lines: Vec::new(),
+        devices,
+        capacitors: 0,
+        capacitance_f: 0.0,
+    };
+    let timeline = Timeline {
+        period: period_ps * 1e-12,
+        slew: tech.simulation.input_slew_ps * 1e-12,
+    };
+    let probes: Vec<String> = [
+        "n_go",
+        "n_pre",
+        "n_wlen_b",
+        "n_wl0",
+        "n_blt0",
+        "n_blc0",
+        "n_rstb",
+        "n_finished",
+        "n_q0",
+        "n_hold_b",
+        "n_drive_b",
+    ]
+    .iter()
+    .map(|n| format!("v(xdut.{n})"))
+    .collect();
     let all = circuit::points(&tech, 0);
     std::thread::scope(|scope| {
         for corner in &corners {
-            let point = all.iter().find(|p| p.label == *corner).unwrap_or_else(|| panic!("no corner {corner}")).clone();
-            let (tech, pdk_root, post, sram, vectors, dut, out, probes) = (&tech, &pdk_root, &post, &sram, &vectors, &dut, &out, &probes);
+            let point = all
+                .iter()
+                .find(|p| p.label == *corner)
+                .unwrap_or_else(|| panic!("no corner {corner}"))
+                .clone();
+            let (tech, pdk_root, post, sram, vectors, dut, out, probes) = (
+                &tech, &pdk_root, &post, &sram, &vectors, &dut, &out, &probes,
+            );
             scope.spawn(move || {
                 let dir = out.join(&point.label);
                 fs::create_dir_all(&dir).unwrap();

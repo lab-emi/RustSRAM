@@ -59,7 +59,10 @@ pub struct RegfileOptions {
 
 impl Default for RegfileOptions {
     fn default() -> Self {
-        Self { delay_cells: 4, strip_share: 2 }
+        Self {
+            delay_cells: 4,
+            strip_share: 2,
+        }
     }
 }
 
@@ -79,7 +82,11 @@ pub(crate) struct Fan {
 
 impl Fan {
     pub(crate) fn single(net: NetId) -> Self {
-        Self { copies: vec![net], per_copy: usize::MAX, used: 0 }
+        Self {
+            copies: vec![net],
+            per_copy: usize::MAX,
+            used: 0,
+        }
     }
 
     pub(crate) fn take(&mut self) -> NetId {
@@ -96,27 +103,54 @@ pub(crate) struct Builder<'a> {
 
 impl Builder<'_> {
     /// Places a cell of `role` and connects its role pins.
-    pub(crate) fn cell(&mut self, role: &str, zone: Zone, name: &str, conns: &[(&str, NetId)]) -> Result<(), GenError> {
-        let binding = self.tech.role(role).map_err(|e| GenError::Tech(e.to_string()))?;
+    pub(crate) fn cell(
+        &mut self,
+        role: &str,
+        zone: Zone,
+        name: &str,
+        conns: &[(&str, NetId)],
+    ) -> Result<(), GenError> {
+        let binding = self
+            .tech
+            .role(role)
+            .map_err(|e| GenError::Tech(e.to_string()))?;
         let mut pins = Vec::with_capacity(conns.len());
         for (role_pin, net) in conns {
             let pin = binding.pins.get(*role_pin).ok_or_else(|| {
-                GenError::Tech(format!("role {role} has no pin {role_pin} in the description"))
+                GenError::Tech(format!(
+                    "role {role} has no pin {role_pin} in the description"
+                ))
             })?;
             pins.push((pin.clone(), *net));
         }
         if pins.len() != binding.pins.len() {
-            return Err(GenError::Tech(format!("role {role}: {} of {} pins connected", pins.len(), binding.pins.len())));
+            return Err(GenError::Tech(format!(
+                "role {role}: {} of {} pins connected",
+                pins.len(),
+                binding.pins.len()
+            )));
         }
-        self.d.inst(format!("u_{name}"), &binding.cell.clone(), zone, pins);
+        self.d
+            .inst(format!("u_{name}"), &binding.cell.clone(), zone, pins);
         Ok(())
     }
 
     /// A gate of `role` with inputs on pins `a`, `b`, `c`, `d` and its output on `out_pin`.
-    pub(crate) fn gate(&mut self, role: &str, out_pin: &str, zone: Zone, name: &str, inputs: &[NetId]) -> Result<NetId, GenError> {
+    pub(crate) fn gate(
+        &mut self,
+        role: &str,
+        out_pin: &str,
+        zone: Zone,
+        name: &str,
+        inputs: &[NetId],
+    ) -> Result<NetId, GenError> {
         let out = self.d.net(&format!("n_{name}"));
         let names = ["a", "b", "c", "d"];
-        let mut conns: Vec<(&str, NetId)> = inputs.iter().enumerate().map(|(i, n)| (names[i], *n)).collect();
+        let mut conns: Vec<(&str, NetId)> = inputs
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (names[i], *n))
+            .collect();
         conns.push((out_pin, out));
         self.cell(role, zone, name, &conns)?;
         Ok(out)
@@ -127,7 +161,12 @@ impl Builder<'_> {
     }
 
     /// NAND of 1 to 4 inputs (an inverter for one input).
-    pub(crate) fn nand(&mut self, zone: Zone, name: &str, inputs: &[NetId]) -> Result<NetId, GenError> {
+    pub(crate) fn nand(
+        &mut self,
+        zone: Zone,
+        name: &str,
+        inputs: &[NetId],
+    ) -> Result<NetId, GenError> {
         match inputs.len() {
             1 => self.inv(zone, name, inputs[0]),
             2 => self.gate("nand2", "y", zone, name, inputs),
@@ -138,7 +177,12 @@ impl Builder<'_> {
     }
 
     /// NOR of 1 to 4 inputs (an inverter for one input).
-    pub(crate) fn nor(&mut self, zone: Zone, name: &str, inputs: &[NetId]) -> Result<NetId, GenError> {
+    pub(crate) fn nor(
+        &mut self,
+        zone: Zone,
+        name: &str,
+        inputs: &[NetId],
+    ) -> Result<NetId, GenError> {
         match inputs.len() {
             1 => self.inv(zone, name, inputs[0]),
             2 => self.gate("nor2", "y", zone, name, inputs),
@@ -149,12 +193,20 @@ impl Builder<'_> {
     }
 
     /// AND of up to 16 inputs. Returns the output and whether it is active low.
-    pub(crate) fn and_reduce(&mut self, zone: Zone, name: &str, inputs: &[NetId]) -> Result<(NetId, bool), GenError> {
+    pub(crate) fn and_reduce(
+        &mut self,
+        zone: Zone,
+        name: &str,
+        inputs: &[NetId],
+    ) -> Result<(NetId, bool), GenError> {
         if inputs.len() <= 4 {
             return Ok((self.nand(zone, name, inputs)?, true));
         }
         if inputs.len() > 16 {
-            return Err(GenError::Internal(format!("and of {} inputs", inputs.len())));
+            return Err(GenError::Internal(format!(
+                "and of {} inputs",
+                inputs.len()
+            )));
         }
         let mut partial = Vec::new();
         for (i, chunk) in inputs.chunks(4).enumerate() {
@@ -165,7 +217,14 @@ impl Builder<'_> {
 
     /// Drives `sinks` loads from `src`, inverting or not, with as many buffer copies as
     /// needed. A non-inverting fan of few sinks is the source itself.
-    pub(crate) fn fan(&mut self, zone: Zone, name: &str, src: NetId, sinks: usize, invert: bool) -> Result<Fan, GenError> {
+    pub(crate) fn fan(
+        &mut self,
+        zone: Zone,
+        name: &str,
+        src: NetId,
+        sinks: usize,
+        invert: bool,
+    ) -> Result<Fan, GenError> {
         if !invert && sinks <= DIRECT_FANOUT {
             return Ok(Fan::single(src));
         }
@@ -184,12 +243,22 @@ impl Builder<'_> {
         for c in 0..copies {
             nets.push(self.gate(role, out_pin, zone, &format!("{name}_f{c}"), &[src])?);
         }
-        Ok(Fan { copies: nets, per_copy, used: 0 })
+        Ok(Fan {
+            copies: nets,
+            per_copy,
+            used: 0,
+        })
     }
 
     /// From active-low requests `lows[m]` of ports in rising priority, the active-high
     /// "port m requests and no higher port does", each as a fan over `sinks`.
-    pub(crate) fn prioritise(&mut self, zone: Zone, name: &str, lows: &[NetId], sinks: usize) -> Result<Vec<Fan>, GenError> {
+    pub(crate) fn prioritise(
+        &mut self,
+        zone: Zone,
+        name: &str,
+        lows: &[NetId],
+        sinks: usize,
+    ) -> Result<Vec<Fan>, GenError> {
         let mut highs: Vec<NetId> = Vec::with_capacity(lows.len());
         for (m, low) in lows.iter().enumerate().rev() {
             let net = if highs.is_empty() {
@@ -211,13 +280,25 @@ impl Builder<'_> {
 
     /// A buffer tree from `src` (assumed strongly driven) to groups of sinks. Each group
     /// gets a leaf driver in its zone; twelve leaves share one intermediate buffer.
-    pub(crate) fn tree(&mut self, name: &str, src: NetId, groups: &[(Zone, usize)], invert_leaf: bool) -> Result<Vec<Fan>, GenError> {
+    pub(crate) fn tree(
+        &mut self,
+        name: &str,
+        src: NetId,
+        groups: &[(Zone, usize)],
+        invert_leaf: bool,
+    ) -> Result<Vec<Fan>, GenError> {
         let mut roots: Vec<NetId> = Vec::new();
         if groups.len() <= 12 {
             roots.push(src);
         } else {
             for (i, cluster) in groups.chunks(12).enumerate() {
-                roots.push(self.gate("buf8", "x", cluster[0].0, &format!("{name}_t{i}"), &[src])?);
+                roots.push(self.gate(
+                    "buf8",
+                    "x",
+                    cluster[0].0,
+                    &format!("{name}_t{i}"),
+                    &[src],
+                )?);
             }
         }
         let mut out = Vec::with_capacity(groups.len());
@@ -236,9 +317,19 @@ impl Builder<'_> {
                 let out_pin = if invert_leaf { "y" } else { "x" };
                 let mut nets = Vec::new();
                 for c in 0..copies {
-                    nets.push(self.gate(role, out_pin, *zone, &format!("{name}_l{i}_{c}"), &[root])?);
+                    nets.push(self.gate(
+                        role,
+                        out_pin,
+                        *zone,
+                        &format!("{name}_l{i}_{c}"),
+                        &[root],
+                    )?);
                 }
-                Fan { copies: nets, per_copy, used: 0 }
+                Fan {
+                    copies: nets,
+                    per_copy,
+                    used: 0,
+                }
             } else {
                 Fan::single(root)
             };
@@ -270,7 +361,13 @@ impl Builder<'_> {
                 let mut ins: Vec<NetId> = chunk
                     .iter()
                     .enumerate()
-                    .map(|(j, &bit)| if (v >> j) & 1 == 1 { bar[bit] } else { addr[bit] })
+                    .map(|(j, &bit)| {
+                        if (v >> j) & 1 == 1 {
+                            bar[bit]
+                        } else {
+                            addr[bit]
+                        }
+                    })
                     .collect();
                 if g == 0 {
                     if let Some(en_b) = enable_b {
@@ -319,26 +416,60 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: RegfileOptions) -> Result<
     let granule = spec.write_mask.granule(width);
     let mask_groups = width / granule;
     let share = options.strip_share.max(1);
-    let mut b = Builder { d: Design::new(&spec.name, &tech.stdcells.power, &tech.stdcells.ground), tech };
+    let mut b = Builder {
+        d: Design::new(&spec.name, &tech.stdcells.power, &tech.stdcells.ground),
+        tech,
+    };
 
     let corner = Zone::Corner;
     let column = |bit: u32| Zone::Column { bit };
     let periphery = |row: u32| Zone::RowPeriphery { row };
 
     // ---- ports -------------------------------------------------------------------------
-    let wclk = b.d.port("WCLK", PortDir::Input, PortKind::Clock, PinHint::Corner);
-    let ce = spec.chip_enable.then(|| b.d.port("CE", PortDir::Input, PortKind::Signal, PinHint::Corner));
-    let rclk = spec.registered_read.then(|| b.d.port("RCLK", PortDir::Input, PortKind::Clock, PinHint::Corner));
+    let wclk =
+        b.d.port("WCLK", PortDir::Input, PortKind::Clock, PinHint::Corner);
+    let ce = spec.chip_enable.then(|| {
+        b.d.port("CE", PortDir::Input, PortKind::Signal, PinHint::Corner)
+    });
+    let rclk = spec.registered_read.then(|| {
+        b.d.port("RCLK", PortDir::Input, PortKind::Clock, PinHint::Corner)
+    });
     let mut w_en = Vec::new();
     let mut w_addr = Vec::new();
     let mut w_data = Vec::new();
     let mut w_mask = Vec::new();
     for m in 0..n_write {
-        w_en.push(b.d.port(&format!("W{m}_EN"), PortDir::Input, PortKind::Signal, PinHint::Corner));
-        w_addr.push((0..a as u32).map(|i| b.d.bus_port(&format!("W{m}_ADDR"), i, PortDir::Input, PinHint::Corner)).collect::<Vec<_>>());
-        w_data.push((0..width).map(|i| b.d.bus_port(&format!("W{m}_DATA"), i, PortDir::Input, PinHint::Bit(i))).collect::<Vec<_>>());
+        w_en.push(b.d.port(
+            &format!("W{m}_EN"),
+            PortDir::Input,
+            PortKind::Signal,
+            PinHint::Corner,
+        ));
+        w_addr.push(
+            (0..a as u32)
+                .map(|i| {
+                    b.d.bus_port(&format!("W{m}_ADDR"), i, PortDir::Input, PinHint::Corner)
+                })
+                .collect::<Vec<_>>(),
+        );
+        w_data.push(
+            (0..width)
+                .map(|i| {
+                    b.d.bus_port(&format!("W{m}_DATA"), i, PortDir::Input, PinHint::Bit(i))
+                })
+                .collect::<Vec<_>>(),
+        );
         w_mask.push(if masked {
-            (0..mask_groups).map(|g| b.d.bus_port(&format!("W{m}_MASK"), g, PortDir::Input, PinHint::Bit(g * granule))).collect::<Vec<_>>()
+            (0..mask_groups)
+                .map(|g| {
+                    b.d.bus_port(
+                        &format!("W{m}_MASK"),
+                        g,
+                        PortDir::Input,
+                        PinHint::Bit(g * granule),
+                    )
+                })
+                .collect::<Vec<_>>()
         } else {
             Vec::new()
         });
@@ -348,10 +479,27 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: RegfileOptions) -> Result<
     let mut r_data = Vec::new();
     for n in 0..n_read {
         if spec.registered_read {
-            r_en.push(b.d.port(&format!("R{n}_EN"), PortDir::Input, PortKind::Signal, PinHint::Corner));
+            r_en.push(b.d.port(
+                &format!("R{n}_EN"),
+                PortDir::Input,
+                PortKind::Signal,
+                PinHint::Corner,
+            ));
         }
-        r_addr.push((0..a as u32).map(|i| b.d.bus_port(&format!("R{n}_ADDR"), i, PortDir::Input, PinHint::Corner)).collect::<Vec<_>>());
-        r_data.push((0..width).map(|i| b.d.bus_port(&format!("R{n}_DATA"), i, PortDir::Output, PinHint::Bit(i))).collect::<Vec<_>>());
+        r_addr.push(
+            (0..a as u32)
+                .map(|i| {
+                    b.d.bus_port(&format!("R{n}_ADDR"), i, PortDir::Input, PinHint::Corner)
+                })
+                .collect::<Vec<_>>(),
+        );
+        r_data.push(
+            (0..width)
+                .map(|i| {
+                    b.d.bus_port(&format!("R{n}_DATA"), i, PortDir::Output, PinHint::Bit(i))
+                })
+                .collect::<Vec<_>>(),
+        );
     }
 
     // ---- clocks ------------------------------------------------------------------------
@@ -359,15 +507,20 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: RegfileOptions) -> Result<
     // Flip-flops of the control corner: per write port the address and the enable.
     let corner_flops = n_write as usize * (a + 1);
     // Flip-flops below each bit: write data, and the mask of a group below its first bit.
-    let column_flops = |bit: u32| n_write as usize * (1 + usize::from(masked && bit.is_multiple_of(granule)));
+    let column_flops =
+        |bit: u32| n_write as usize * (1 + usize::from(masked && bit.is_multiple_of(granule)));
     const CLOCK_GROUP: u32 = 4;
     let mut clock_groups: Vec<(Zone, usize)> = vec![(corner, corner_flops)];
     for first in (0..width).step_by(CLOCK_GROUP as usize) {
-        let sinks = (first..(first + CLOCK_GROUP).min(width)).map(column_flops).sum();
+        let sinks = (first..(first + CLOCK_GROUP).min(width))
+            .map(column_flops)
+            .sum();
         clock_groups.push((column(first), sinks));
     }
     let mut wclk_leaf = b.tree("wclk", wclk_root, &clock_groups, false)?;
-    let (corner_clk, column_clk) = wclk_leaf.split_first_mut().expect("the corner group exists");
+    let (corner_clk, column_clk) = wclk_leaf
+        .split_first_mut()
+        .expect("the corner group exists");
 
     // The delayed clock that times the write pulse, inverted at the leaves.
     let mut delayed = wclk_root;
@@ -376,7 +529,12 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: RegfileOptions) -> Result<
     }
     let clkd_root = b.gate("buf8", "x", corner, "clkd_root", &[delayed])?;
     const ROW_GROUP: u32 = 16;
-    let pulse_gates_per_row = cm as usize * if masked && n_write > 1 { mask_groups as usize } else { 1 };
+    let pulse_gates_per_row = cm as usize
+        * if masked && n_write > 1 {
+            mask_groups as usize
+        } else {
+            1
+        };
     let row_groups: Vec<(Zone, usize)> = (0..rows)
         .step_by(ROW_GROUP as usize)
         .map(|first| {
@@ -396,19 +554,22 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: RegfileOptions) -> Result<
         Ok(net)
     };
     let mut corner_tie: Option<(NetId, usize)> = None;
-    let mut corner_reset = |b: &mut Builder<'_>, tie_hi: &mut dyn FnMut(&mut Builder<'_>, Zone) -> Result<NetId, GenError>| -> Result<NetId, GenError> {
-        match corner_tie {
-            Some((net, used)) if used < 12 => {
-                corner_tie = Some((net, used + 1));
-                Ok(net)
+    let mut corner_reset =
+        |b: &mut Builder<'_>,
+         tie_hi: &mut dyn FnMut(&mut Builder<'_>, Zone) -> Result<NetId, GenError>|
+         -> Result<NetId, GenError> {
+            match corner_tie {
+                Some((net, used)) if used < 12 => {
+                    corner_tie = Some((net, used + 1));
+                    Ok(net)
+                }
+                _ => {
+                    let net = tie_hi(b, corner)?;
+                    corner_tie = Some((net, 1));
+                    Ok(net)
+                }
             }
-            _ => {
-                let net = tie_hi(b, corner)?;
-                corner_tie = Some((net, 1));
-                Ok(net)
-            }
-        }
-    };
+        };
     let mut column_tie: Vec<Option<NetId>> = vec![None; width as usize];
 
     // ---- chip enable ---------------------------------------------------------------------
@@ -427,13 +588,33 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: RegfileOptions) -> Result<
         let en = gated(&mut b, &format!("w{m}_en_ce"), w_en[m])?;
         let reset = corner_reset(&mut b, &mut tie_hi)?;
         let enq = b.d.net(&format!("n_w{m}_enq"));
-        b.cell("dff", corner, &format!("w{m}_en_q"), &[("d", en), ("clk", corner_clk.take()), ("reset_n", reset), ("q", enq)])?;
+        b.cell(
+            "dff",
+            corner,
+            &format!("w{m}_en_q"),
+            &[
+                ("d", en),
+                ("clk", corner_clk.take()),
+                ("reset_n", reset),
+                ("q", enq),
+            ],
+        )?;
         let enq_b = b.inv(corner, &format!("w{m}_enqb"), enq)?;
         let mut aq = Vec::with_capacity(a);
         for i in 0..a {
             let reset = corner_reset(&mut b, &mut tie_hi)?;
             let q = b.d.net(&format!("n_w{m}_aq{i}"));
-            b.cell("dff", corner, &format!("w{m}_a_q{i}"), &[("d", w_addr[m][i]), ("clk", corner_clk.take()), ("reset_n", reset), ("q", q)])?;
+            b.cell(
+                "dff",
+                corner,
+                &format!("w{m}_a_q{i}"),
+                &[
+                    ("d", w_addr[m][i]),
+                    ("clk", corner_clk.take()),
+                    ("reset_n", reset),
+                    ("q", q),
+                ],
+            )?;
             aq.push(q);
         }
         let mut lines = b.predecode(corner, &format!("w{m}"), &aq, Some(enq_b), &uses)?;
@@ -450,7 +631,11 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: RegfileOptions) -> Result<
                 .collect();
             let name = format!("w{m}_sel_r{row}_k{k}");
             let (net, active_low) = b.and_reduce(periphery(row), &name, &ins)?;
-            sel.push(if active_low { net } else { b.inv(periphery(row), &format!("{name}_b"), net)? });
+            sel.push(if active_low {
+                net
+            } else {
+                b.inv(periphery(row), &format!("{name}_b"), net)?
+            });
         }
         wselb.push(sel);
     }
@@ -482,7 +667,17 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: RegfileOptions) -> Result<
             };
             let clk = column_clk[(bit / CLOCK_GROUP) as usize].take();
             let q = b.d.net(&format!("n_w{m}_dq{bit}"));
-            b.cell("dff", zone, &format!("w{m}_d_q{bit}"), &[("d", w_data[m][bit as usize]), ("clk", clk), ("reset_n", reset), ("q", q)])?;
+            b.cell(
+                "dff",
+                zone,
+                &format!("w{m}_d_q{bit}"),
+                &[
+                    ("d", w_data[m][bit as usize]),
+                    ("clk", clk),
+                    ("reset_n", reset),
+                    ("q", q),
+                ],
+            )?;
             data.push(b.fan(zone, &format!("w{m}_d{bit}"), q, words_usize, and_or_select)?);
         }
         wdq.push(data);
@@ -490,10 +685,21 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: RegfileOptions) -> Result<
         for g in 0..if masked { mask_groups } else { 0 } {
             let bit = g * granule;
             let zone = column(bit);
-            let reset = column_tie[bit as usize].expect("the data register of this bit made the tie");
+            let reset =
+                column_tie[bit as usize].expect("the data register of this bit made the tie");
             let clk = column_clk[(bit / CLOCK_GROUP) as usize].take();
             let q = b.d.net(&format!("n_w{m}_mq{g}"));
-            b.cell("dff", zone, &format!("w{m}_m_q{g}"), &[("d", w_mask[m][g as usize]), ("clk", clk), ("reset_n", reset), ("q", q)])?;
+            b.cell(
+                "dff",
+                zone,
+                &format!("w{m}_m_q{g}"),
+                &[
+                    ("d", w_mask[m][g as usize]),
+                    ("clk", clk),
+                    ("reset_n", reset),
+                    ("q", q),
+                ],
+            )?;
             masks.push(b.fan(zone, &format!("w{m}_m{g}"), q, words_usize, false)?);
         }
         mq.push(masks);
@@ -523,7 +729,11 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: RegfileOptions) -> Result<
     }
 
     // Whether the storage latch of this technology has a reset pin to tie off.
-    let latch_has_reset = tech.role("latch").map_err(|e| GenError::Tech(e.to_string()))?.pins.contains_key("reset_n");
+    let latch_has_reset = tech
+        .role("latch")
+        .map_err(|e| GenError::Tech(e.to_string()))?
+        .pins
+        .contains_key("reset_n");
 
     // ---- per word: write pulse, data multiplexers, latches --------------------------------
     // stored[w][bit]: the output of the latch of every bit.
@@ -539,10 +749,20 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: RegfileOptions) -> Result<
         for m in 0..n_write as usize {
             // With masks of several ports, the data is steered per mask group by "this port
             // writes this group", not by the word select alone.
-            let mux_sinks = if m > 0 && !combined && !and_or_select { width as usize } else { 0 };
+            let mux_sinks = if m > 0 && !combined && !and_or_select {
+                width as usize
+            } else {
+                0
+            };
             let mask_sinks = if combined { mask_groups as usize } else { 0 };
             wsel.push(if mux_sinks + mask_sinks > 0 {
-                Some(b.fan(zone, &format!("w{m}_selh_{tag}"), wselb[m][w as usize], mux_sinks + mask_sinks, true)?)
+                Some(b.fan(
+                    zone,
+                    &format!("w{m}_selh_{tag}"),
+                    wselb[m][w as usize],
+                    mux_sinks + mask_sinks,
+                    true,
+                )?)
             } else {
                 None
             });
@@ -557,7 +777,10 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: RegfileOptions) -> Result<
         let mut pick: Vec<Vec<Fan>> = Vec::new();
         if combined {
             for g in 0..mask_groups {
-                let gzone = Zone::Bit { row, bit: g * granule };
+                let gzone = Zone::Bit {
+                    row,
+                    bit: g * granule,
+                };
                 let mut terms = Vec::new();
                 let mut fans = Vec::new();
                 for m in 0..n_write as usize {
@@ -570,36 +793,81 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: RegfileOptions) -> Result<
                     }
                 }
                 if and_or_select {
-                    pick.push(b.prioritise(gzone, &format!("wpk_{tag}_g{g}"), &terms, granule as usize)?);
+                    pick.push(b.prioritise(
+                        gzone,
+                        &format!("wpk_{tag}_g{g}"),
+                        &terms,
+                        granule as usize,
+                    )?);
                 } else {
                     term.push(fans);
                 }
                 // All terms high: no port writes this group.
-                let (none_b, active_low) = b.and_reduce(gzone, &format!("wnone_{tag}_g{g}"), &terms)?;
-                let none = if active_low { b.inv(gzone, &format!("wnone_h_{tag}_g{g}"), none_b)? } else { none_b };
+                let (none_b, active_low) =
+                    b.and_reduce(gzone, &format!("wnone_{tag}_g{g}"), &terms)?;
+                let none = if active_low {
+                    b.inv(gzone, &format!("wnone_h_{tag}_g{g}"), none_b)?
+                } else {
+                    none_b
+                };
                 let pulse = b.nor(gzone, &format!("wp_{tag}_g{g}"), &[none, clk_b.take()])?;
-                gate.push(b.fan(gzone, &format!("wp_{tag}_g{g}"), pulse, granule as usize, false)?);
+                gate.push(b.fan(
+                    gzone,
+                    &format!("wp_{tag}_g{g}"),
+                    pulse,
+                    granule as usize,
+                    false,
+                )?);
             }
         } else {
             if and_or_select {
-                let lows: Vec<NetId> = (0..n_write as usize).map(|m| wselb[m][w as usize]).collect();
+                let lows: Vec<NetId> = (0..n_write as usize)
+                    .map(|m| wselb[m][w as usize])
+                    .collect();
                 pick.push(b.prioritise(zone, &format!("wpk_{tag}"), &lows, width as usize)?);
             }
             // One pulse per word: no port selects it -> all active-low selects high.
             let none = if n_write == 1 {
                 wselb[0][w as usize]
             } else {
-                let ins: Vec<NetId> = (0..n_write as usize).map(|m| wselb[m][w as usize]).collect();
+                let ins: Vec<NetId> = (0..n_write as usize)
+                    .map(|m| wselb[m][w as usize])
+                    .collect();
                 let (x, active_low) = b.and_reduce(zone, &format!("wnone_{tag}"), &ins)?;
-                if active_low { b.inv(zone, &format!("wnone_h_{tag}"), x)? } else { x }
+                if active_low {
+                    b.inv(zone, &format!("wnone_h_{tag}"), x)?
+                } else {
+                    x
+                }
             };
             let pulse = b.nor(zone, &format!("wp_{tag}"), &[none, clk_b.take()])?;
             if masked {
-                let mut word = b.fan(zone, &format!("wp_{tag}"), pulse, mask_groups as usize, false)?;
+                let mut word = b.fan(
+                    zone,
+                    &format!("wp_{tag}"),
+                    pulse,
+                    mask_groups as usize,
+                    false,
+                )?;
                 for g in 0..mask_groups {
-                    let gzone = Zone::Bit { row, bit: g * granule };
-                    let p = b.gate("and2", "x", gzone, &format!("wp_{tag}_g{g}"), &[word.take(), mq[0][g as usize].take()])?;
-                    gate.push(b.fan(gzone, &format!("wp_{tag}_g{g}"), p, granule as usize, false)?);
+                    let gzone = Zone::Bit {
+                        row,
+                        bit: g * granule,
+                    };
+                    let p = b.gate(
+                        "and2",
+                        "x",
+                        gzone,
+                        &format!("wp_{tag}_g{g}"),
+                        &[word.take(), mq[0][g as usize].take()],
+                    )?;
+                    gate.push(b.fan(
+                        gzone,
+                        &format!("wp_{tag}_g{g}"),
+                        p,
+                        granule as usize,
+                        false,
+                    )?);
                 }
             } else {
                 gate.push(b.fan(zone, &format!("wp_{tag}"), pulse, width as usize, false)?);
@@ -613,7 +881,11 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: RegfileOptions) -> Result<
             if and_or_select {
                 // d = NOT(OR over the ports of: inverted data AND pick). Two ports per
                 // AND-OR-INVERT gate, a NAND for a third; their outputs are ANDed.
-                let picks = &mut pick[if combined { (bit / granule) as usize } else { 0 }];
+                let picks = &mut pick[if combined {
+                    (bit / granule) as usize
+                } else {
+                    0
+                }];
                 let mut parts = Vec::new();
                 let mut first = Some((d, picks[0].take()));
                 for m in 1..n_write as usize {
@@ -621,7 +893,18 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: RegfileOptions) -> Result<
                     match first.take() {
                         Some((d0, p0)) => {
                             let y = b.d.net(&format!("n_wsel{m}_{btag}"));
-                            b.cell("aoi22", bzone, &format!("wsel{m}_{btag}"), &[("a1", d0), ("a2", p0), ("b1", this.0), ("b2", this.1), ("y", y)])?;
+                            b.cell(
+                                "aoi22",
+                                bzone,
+                                &format!("wsel{m}_{btag}"),
+                                &[
+                                    ("a1", d0),
+                                    ("a2", p0),
+                                    ("b1", this.0),
+                                    ("b2", this.1),
+                                    ("y", y),
+                                ],
+                            )?;
                             parts.push(y);
                         }
                         None => first = Some(this),
@@ -630,18 +913,32 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: RegfileOptions) -> Result<
                 if let Some((d2, p2)) = first {
                     parts.push(b.nand(bzone, &format!("wsel_last_{btag}"), &[d2, p2])?);
                 }
-                d = if parts.len() == 1 { parts[0] } else { b.gate("and2", "x", bzone, &format!("wsel_{btag}"), &parts)? };
+                d = if parts.len() == 1 {
+                    parts[0]
+                } else {
+                    b.gate("and2", "x", bzone, &format!("wsel_{btag}"), &parts)?
+                };
             } else {
                 for m in 1..n_write as usize {
                     let x = b.d.net(&format!("n_wmux{m}_{btag}"));
                     let data = wdq[m][bit as usize].take();
                     if term.is_empty() {
                         let s = wsel[m].as_mut().expect("select fan exists").take();
-                        b.cell("mux2", bzone, &format!("wmux{m}_{btag}"), &[("a0", d), ("a1", data), ("s", s), ("x", x)])?;
+                        b.cell(
+                            "mux2",
+                            bzone,
+                            &format!("wmux{m}_{btag}"),
+                            &[("a0", d), ("a1", data), ("s", s), ("x", x)],
+                        )?;
                     } else {
                         // The term is active low: 0 selects this port's data.
                         let s = term[(bit / granule) as usize][m].take();
-                        b.cell("mux2", bzone, &format!("wmux{m}_{btag}"), &[("a0", data), ("a1", d), ("s", s), ("x", x)])?;
+                        b.cell(
+                            "mux2",
+                            bzone,
+                            &format!("wmux{m}_{btag}"),
+                            &[("a0", data), ("a1", d), ("s", s), ("x", x)],
+                        )?;
                     }
                     d = x;
                 }
@@ -651,7 +948,10 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: RegfileOptions) -> Result<
             let mut conns = vec![("d", d), ("gate", gate[g].take()), ("q", q)];
             if latch_has_reset {
                 // The tie cell of the bit's column, which also holds its registers in reset-off.
-                conns.push(("reset_n", column_tie[bit as usize].expect("the data register of this bit made the tie")));
+                conns.push((
+                    "reset_n",
+                    column_tie[bit as usize].expect("the data register of this bit made the tie"),
+                ));
             }
             b.cell("latch", bzone, &format!("bit_{btag}"), &conns)?;
             word_q.push(q);
@@ -665,7 +965,8 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: RegfileOptions) -> Result<
     // even ports sit in the lower row of the pair and those of odd ports in the upper row,
     // so both rows grow by the same width. A port left over by an odd port count, and a
     // row left over by an odd row count, use one NAND per word.
-    let mut hit: Vec<Vec<Vec<(NetId, u32)>>> = vec![vec![Vec::with_capacity(words_usize); width as usize]; n_read as usize];
+    let mut hit: Vec<Vec<Vec<(NetId, u32)>>> =
+        vec![vec![Vec::with_capacity(words_usize); width as usize]; n_read as usize];
     let paired_ports = (n_read - n_read % 2) as usize;
     for bit in 0..width {
         for low in (0..rows).step_by(2) {
@@ -682,13 +983,27 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: RegfileOptions) -> Result<
                             "aoi22",
                             Zone::Bit { row: home, bit },
                             &name,
-                            &[("a1", stored[w0][bit as usize]), ("a2", s0), ("b1", stored[w1][bit as usize]), ("b2", s1), ("y", h)],
+                            &[
+                                ("a1", stored[w0][bit as usize]),
+                                ("a2", s0),
+                                ("b1", stored[w1][bit as usize]),
+                                ("b2", s1),
+                                ("y", h),
+                            ],
                         )?;
                         hit[n][bit as usize].push((h, home));
                     } else {
-                        for (w, row) in [(w0, low), (w1, low + 1)].into_iter().take(if pair { 2 } else { 1 }) {
+                        for (w, row) in
+                            [(w0, low), (w1, low + 1)]
+                                .into_iter()
+                                .take(if pair { 2 } else { 1 })
+                        {
                             let name = format!("r{n}_hit_r{row}_k{k}_b{bit}");
-                            let h = b.nand(Zone::Bit { row, bit }, &name, &[stored[w][bit as usize], rsel[n][w].take()])?;
+                            let h = b.nand(
+                                Zone::Bit { row, bit },
+                                &name,
+                                &[stored[w][bit as usize], rsel[n][w].take()],
+                            )?;
                             hit[n][bit as usize].push((h, row));
                         }
                     }
@@ -705,12 +1020,22 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: RegfileOptions) -> Result<
         const OUT_GROUP: u32 = 16;
         let groups: Vec<(Zone, usize)> = (0..width)
             .step_by(OUT_GROUP as usize)
-            .map(|first| (column(first), ((first + OUT_GROUP).min(width) - first) as usize))
+            .map(|first| {
+                (
+                    column(first),
+                    ((first + OUT_GROUP).min(width) - first) as usize,
+                )
+            })
             .collect();
         for n in 0..n_read as usize {
             let en = gated(&mut b, &format!("r{n}_en_ce"), r_en[n])?;
             let gclk = b.d.net(&format!("n_r{n}_gclk"));
-            b.cell("icg", corner, &format!("r{n}_icg"), &[("en", en), ("clk", rclk_root), ("gclk", gclk)])?;
+            b.cell(
+                "icg",
+                corner,
+                &format!("r{n}_icg"),
+                &[("en", en), ("clk", rclk_root), ("gclk", gclk)],
+            )?;
             let root = b.gate("buf8", "x", corner, &format!("r{n}_gclk_root"), &[gclk])?;
             rclk_leaf.push(b.tree(&format!("r{n}_gclk"), root, &groups, false)?);
         }
@@ -729,7 +1054,11 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: RegfileOptions) -> Result<
                     let ins: Vec<NetId> = chunk.iter().map(|c| c.0).collect();
                     let zone = Zone::Strip { row, group };
                     let name = format!("r{n}_t{depth}_b{bit}_{i}");
-                    let out = if active_low { b.nand(zone, &name, &ins)? } else { b.nor(zone, &name, &ins)? };
+                    let out = if active_low {
+                        b.nand(zone, &name, &ins)?
+                    } else {
+                        b.nor(zone, &name, &ins)?
+                    };
                     next.push((out, row));
                 }
                 level = next;
@@ -739,7 +1068,11 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: RegfileOptions) -> Result<
             let (value, _) = level[0];
             let zone = column(bit);
             let pin = r_data[n][bit as usize];
-            let high = if active_low { b.inv(zone, &format!("r{n}_pol_b{bit}"), value)? } else { value };
+            let high = if active_low {
+                b.inv(zone, &format!("r{n}_pol_b{bit}"), value)?
+            } else {
+                value
+            };
             let source = if spec.registered_read {
                 let reset = match column_tie[bit as usize] {
                     Some(net) => net,
@@ -751,12 +1084,22 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: RegfileOptions) -> Result<
                 };
                 let clk = rclk_leaf[n][(bit / 16) as usize].take();
                 let q = b.d.net(&format!("n_r{n}_q{bit}"));
-                b.cell("dff", zone, &format!("r{n}_q{bit}"), &[("d", high), ("clk", clk), ("reset_n", reset), ("q", q)])?;
+                b.cell(
+                    "dff",
+                    zone,
+                    &format!("r{n}_q{bit}"),
+                    &[("d", high), ("clk", clk), ("reset_n", reset), ("q", q)],
+                )?;
                 q
             } else {
                 high
             };
-            b.cell("buf4", zone, &format!("r{n}_out_b{bit}"), &[("a", source), ("x", pin)])?;
+            b.cell(
+                "buf4",
+                zone,
+                &format!("r{n}_out_b{bit}"),
+                &[("a", source), ("x", pin)],
+            )?;
         }
     }
 
@@ -776,5 +1119,11 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: RegfileOptions) -> Result<
             right_of_strip[bit as usize] = true;
         }
     }
-    Ok(Regfile { design: b.d, rows, columns, delay_cells: options.delay_cells, right_of_strip })
+    Ok(Regfile {
+        design: b.d,
+        rows,
+        columns,
+        delay_cells: options.delay_cells,
+        right_of_strip,
+    })
 }

@@ -455,12 +455,22 @@ impl BitcellKit {
     /// over at the right end get their supply along the rows from their neighbours.
     pub fn geometry(&self, rows: u32, columns: u32) -> Result<ArrayGeometry, TechError> {
         let bad = |message: String| TechError::Invalid(format!("bitcell kit: {message}"));
-        if rows == 0 || columns == 0 || !rows.is_multiple_of(self.block_rows) || !columns.is_multiple_of(self.block_columns) {
-            return Err(bad(format!("an array of {rows} x {columns} cells is not a whole number of {} x {} blocks", self.block_rows, self.block_columns)));
+        if rows == 0
+            || columns == 0
+            || !rows.is_multiple_of(self.block_rows)
+            || !columns.is_multiple_of(self.block_columns)
+        {
+            return Err(bad(format!(
+                "an array of {rows} x {columns} cells is not a whole number of {} x {} blocks",
+                self.block_rows, self.block_columns
+            )));
         }
         let blocks = [columns / self.block_columns, rows / self.block_rows];
         if blocks[0] < self.power_blocks {
-            return Err(bad(format!("an array needs at least {} blocks along its rows for one power cell", self.power_blocks)));
+            return Err(bad(format!(
+                "an array needs at least {} blocks along its rows for one power cell",
+                self.power_blocks
+            )));
         }
         let [px, py] = self.block_pitch;
         let outline = Rect::new(
@@ -475,20 +485,34 @@ impl BitcellKit {
             let side = match line.side.as_str() {
                 "true" => 0,
                 "complement" => 1,
-                other => return Err(bad(format!("bitline side `{other}`: expected true or complement"))),
+                other => {
+                    return Err(bad(format!(
+                        "bitline side `{other}`: expected true or complement"
+                    )));
+                }
             };
             if line.column >= self.block_columns {
-                return Err(bad(format!("bitline of column {} in a block of {} columns", line.column, self.block_columns)));
+                return Err(bad(format!(
+                    "bitline of column {} in a block of {} columns",
+                    line.column, self.block_columns
+                )));
             }
             seen[line.column as usize][side] = true;
             for b in 0..blocks[0] {
-                bitlines[(b * self.block_columns + line.column) as usize][side] = px * b as Dbu + line.x;
+                bitlines[(b * self.block_columns + line.column) as usize][side] =
+                    px * b as Dbu + line.x;
             }
         }
         if seen.iter().any(|s| !s[0] || !s[1]) {
-            return Err(bad("every column of a block needs a true and a complement bitline".into()));
+            return Err(bad(
+                "every column of a block needs a true and a complement bitline".into(),
+            ));
         }
-        let wordlines = (0..rows).map(|r| py * (r / self.block_rows) as Dbu + self.row_pitch * (r % self.block_rows) as Dbu).collect();
+        let wordlines = (0..rows)
+            .map(|r| {
+                py * (r / self.block_rows) as Dbu + self.row_pitch * (r % self.block_rows) as Dbu
+            })
+            .collect();
         let mut straps = Vec::new();
         for k in 0..blocks[0] / self.power_blocks {
             let x = px * (k * self.power_blocks) as Dbu;
@@ -496,9 +520,17 @@ impl BitcellKit {
                 let ground = match strap.supply.as_str() {
                     "ground" => true,
                     "power" => false,
-                    other => return Err(bad(format!("strap supply `{other}`: expected power or ground"))),
+                    other => {
+                        return Err(bad(format!(
+                            "strap supply `{other}`: expected power or ground"
+                        )));
+                    }
                 };
-                straps.push(ArrayStrap { ground, x0: x + strap.x0, x1: x + strap.x1 });
+                straps.push(ArrayStrap {
+                    ground,
+                    x0: x + strap.x0,
+                    x1: x + strap.x1,
+                });
             }
         }
         straps.sort_by_key(|s| s.x0);
@@ -512,7 +544,10 @@ impl BitcellKit {
             wordlines,
             wordline_end: self.wordline_end,
             straps,
-            strap_span: [self.strap_span[0], py * (blocks[1] as Dbu - 1) + self.strap_span[1]],
+            strap_span: [
+                self.strap_span[0],
+                py * (blocks[1] as Dbu - 1) + self.strap_span[1],
+            ],
         })
     }
 }
@@ -570,8 +605,10 @@ fn hex(bytes: &[u8]) -> String {
 impl Tech {
     /// Reads a description from a TOML file and checks its internal consistency.
     pub fn load(path: &Path) -> Result<Tech, TechError> {
-        let text = fs::read_to_string(path)
-            .map_err(|source| TechError::Io { path: path.to_path_buf(), source })?;
+        let text = fs::read_to_string(path).map_err(|source| TechError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
         Self::parse(&text, path)
     }
 
@@ -604,7 +641,10 @@ impl Tech {
             }
             for (what, v) in [("width", layer.width), ("space", layer.space)] {
                 if v <= 0 || v % self.manufacturing_grid != 0 {
-                    return bad(format!("{} {what} {v} is not a positive grid multiple", layer.name));
+                    return bad(format!(
+                        "{} {what} {v} is not a positive grid multiple",
+                        layer.name
+                    ));
                 }
             }
         }
@@ -651,12 +691,18 @@ impl Tech {
 
     /// The drawing layer of a named mask layer.
     pub fn drawing(&self, name: &str) -> GdsLayer {
-        self.layers.get(name).map(|l| l.drawing).unwrap_or_else(|| panic!("unknown layer {name}"))
+        self.layers
+            .get(name)
+            .map(|l| l.drawing)
+            .unwrap_or_else(|| panic!("unknown layer {name}"))
     }
 
     /// The routing layer of the given index (0 = lowest).
     pub fn routing_layer(&self, name: &str) -> Option<(usize, &RoutingLayer)> {
-        self.routing.iter().enumerate().find(|(_, l)| l.name == name)
+        self.routing
+            .iter()
+            .enumerate()
+            .find(|(_, l)| l.name == name)
     }
 
     /// The cut layer directly above routing layer `index`.
@@ -748,12 +794,37 @@ mod tests {
         // 32 rows, 6 columns: two row blocks, three column blocks, one power cell.
         let g = kit.geometry(32, 6).unwrap();
         assert_eq!(g.blocks, [3, 2]);
-        assert_eq!(g.outline, Rect::new(-1610, -1435, 3 * 5620 + 1610, 18140 + 17485));
+        assert_eq!(
+            g.outline,
+            Rect::new(-1610, -1435, 3 * 5620 + 1610, 18140 + 17485)
+        );
         assert_eq!(g.bitlines[0], [905, 1905]);
         assert_eq!(g.bitlines[1], [4715, 3715]);
         assert_eq!(g.bitlines[4], [2 * 5620 + 905, 2 * 5620 + 1905]);
-        assert_eq!((g.wordlines[0], g.wordlines[15], g.wordlines[16], g.wordlines[31]), (0, 16050, 18140, 34190));
-        assert_eq!(g.straps, vec![ArrayStrap { ground: true, x0: 160, x1: 2970 }, ArrayStrap { ground: false, x0: 5780, x1: 8590 }]);
+        assert_eq!(
+            (
+                g.wordlines[0],
+                g.wordlines[15],
+                g.wordlines[16],
+                g.wordlines[31]
+            ),
+            (0, 16050, 18140, 34190)
+        );
+        assert_eq!(
+            g.straps,
+            vec![
+                ArrayStrap {
+                    ground: true,
+                    x0: 160,
+                    x1: 2970
+                },
+                ArrayStrap {
+                    ground: false,
+                    x0: 5780,
+                    x1: 8590
+                }
+            ]
+        );
         assert_eq!(g.strap_span, [-1410, 18140 + 17485]);
         assert!(kit.geometry(20, 6).is_err());
         assert!(kit.geometry(32, 5).is_err());
@@ -768,6 +839,9 @@ mod tests {
         let tech = Tech::load(&description()).unwrap();
         let binding = tech.bind(Path::new(&root));
         assert!(binding.matches(), "{:?}", binding.mismatches);
-        assert_eq!(binding.installed_revision.as_deref(), Some(tech.pdk.revision.as_str()));
+        assert_eq!(
+            binding.installed_revision.as_deref(),
+            Some(tech.pdk.revision.as_str())
+        );
     }
 }

@@ -26,9 +26,14 @@ pub struct Waveforms {
 impl Waveforms {
     /// Reads a binary raw file with one real plot.
     pub fn read(path: &Path) -> Result<Self, RawError> {
-        let size = fs::metadata(path).map_err(|e| RawError(format!("{}: {e}", path.display())))?.len();
+        let size = fs::metadata(path)
+            .map_err(|e| RawError(format!("{}: {e}", path.display())))?
+            .len();
         if size > MAX_RAW_BYTES {
-            return Err(RawError(format!("{} is larger than {MAX_RAW_BYTES} bytes", path.display())));
+            return Err(RawError(format!(
+                "{} is larger than {MAX_RAW_BYTES} bytes",
+                path.display()
+            )));
         }
         let bytes = fs::read(path).map_err(|e| RawError(format!("{}: {e}", path.display())))?;
         Self::parse(&bytes)
@@ -37,8 +42,12 @@ impl Waveforms {
     /// Parses the content of a binary raw file.
     pub fn parse(bytes: &[u8]) -> Result<Self, RawError> {
         let marker = b"Binary:\n";
-        let at = bytes.windows(marker.len()).position(|w| w == marker).ok_or_else(|| RawError("no binary section".into()))?;
-        let header = std::str::from_utf8(&bytes[..at]).map_err(|_| RawError("header is not text".into()))?;
+        let at = bytes
+            .windows(marker.len())
+            .position(|w| w == marker)
+            .ok_or_else(|| RawError("no binary section".into()))?;
+        let header =
+            std::str::from_utf8(&bytes[..at]).map_err(|_| RawError("header is not text".into()))?;
         let body = &bytes[at + marker.len()..];
         let (mut variables, mut points, mut real) = (None, None, false);
         let mut names = Vec::new();
@@ -65,11 +74,20 @@ impl Waveforms {
             return Err(RawError("not a real-valued plot".into()));
         }
         if names.len() != variables || variables < 2 || names[0] != "time" {
-            return Err(RawError(format!("{} variable names for {variables} variables, the first of which must be time", names.len())));
+            return Err(RawError(format!(
+                "{} variable names for {variables} variables, the first of which must be time",
+                names.len()
+            )));
         }
-        let need = variables.checked_mul(points).and_then(|n| n.checked_mul(8)).ok_or_else(|| RawError("size overflow".into()))?;
+        let need = variables
+            .checked_mul(points)
+            .and_then(|n| n.checked_mul(8))
+            .ok_or_else(|| RawError("size overflow".into()))?;
         if body.len() < need {
-            return Err(RawError(format!("{} data bytes, {need} expected: the run did not finish", body.len())));
+            return Err(RawError(format!(
+                "{} data bytes, {need} expected: the run did not finish",
+                body.len()
+            )));
         }
         let mut time = Vec::with_capacity(points);
         let mut data = vec![Vec::with_capacity(points); variables - 1];
@@ -185,12 +203,22 @@ mod tests {
 
     #[test]
     fn values_crossings_and_integrals() {
-        let w = Waveforms::parse(&raw(&[(0.0, 0.0), (1.0, 0.0), (2.0, 1.0), (4.0, 1.0), (5.0, 0.0)])).unwrap();
+        let w = Waveforms::parse(&raw(&[
+            (0.0, 0.0),
+            (1.0, 0.0),
+            (2.0, 1.0),
+            (4.0, 1.0),
+            (5.0, 0.0),
+        ]))
+        .unwrap();
         let v = w.index("v(out)").unwrap();
         assert_eq!(w.at(v, 1.5), 0.5);
         assert_eq!(w.at(v, 3.0), 1.0);
         assert_eq!(w.at(v, 9.0), 0.0);
-        assert_eq!(w.crossings(v, 0.5, 0.0, 5.0), vec![(1.5, true), (4.5, false)]);
+        assert_eq!(
+            w.crossings(v, 0.5, 0.0, 5.0),
+            vec![(1.5, true), (4.5, false)]
+        );
         assert_eq!(w.crossings(v, 0.5, 2.0, 4.0), vec![]);
         assert!((w.integral(v, 0.0, 5.0) - 3.0).abs() < 1e-12);
         assert!((w.integral(v, 1.5, 2.5) - 0.875).abs() < 1e-12);

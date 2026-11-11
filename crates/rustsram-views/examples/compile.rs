@@ -31,7 +31,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::fs::write(out.join(&names[key]), bytes)?;
     }
     // The same memory as flip-flop RTL, for area comparisons with synthesis.
-    std::fs::write(out.join(format!("{}.rtl.v", m.name)), rustsram_views::verilog::rtl(&spec, &m.design, &m.name))?;
+    std::fs::write(
+        out.join(format!("{}.rtl.v", m.name)),
+        rustsram_views::verilog::rtl(&spec, &m.design, &m.name),
+    )?;
     println!(
         "{}: {} x {} um, {} cells ({} fillers), {} nets routed in {} rounds, {} nodes, {} cuts, {} expansions, {:.2} s",
         m.name,

@@ -40,7 +40,13 @@ pub struct RouteOptions {
 
 impl Default for RouteOptions {
     fn default() -> Self {
-        Self { layers: 3, via_cost: 3.0, max_iterations: 240, max_nodes: 32_000_000, max_expansions: 20_000_000_000 }
+        Self {
+            layers: 3,
+            via_cost: 3.0,
+            max_iterations: 240,
+            max_nodes: 32_000_000,
+            max_expansions: 20_000_000_000,
+        }
     }
 }
 
@@ -77,9 +83,15 @@ impl RouteGrid {
     pub fn along(&self, node: u32) -> [Option<u32>; 2] {
         let (layer, ix, iy) = self.split(node);
         if self.vertical[layer as usize] {
-            [(iy > 0).then(|| node - self.nx), (iy + 1 < self.ny).then(|| node + self.nx)]
+            [
+                (iy > 0).then(|| node - self.nx),
+                (iy + 1 < self.ny).then(|| node + self.nx),
+            ]
         } else {
-            [(ix > 0).then(|| node - 1), (ix + 1 < self.nx).then(|| node + 1)]
+            [
+                (ix > 0).then(|| node - 1),
+                (ix + 1 < self.nx).then(|| node + 1),
+            ]
         }
     }
 }
@@ -202,10 +214,15 @@ impl Router {
     pub fn new(grid: RouteGrid, opts: RouteOptions) -> Result<Self, GenError> {
         let n = grid.nodes();
         if n > opts.max_nodes || n >= u32::MAX as usize {
-            return Err(GenError::Route(format!("the routing grid has {n} nodes, the budget is {}", opts.max_nodes)));
+            return Err(GenError::Route(format!(
+                "the routing grid has {n} nodes, the budget is {}",
+                opts.max_nodes
+            )));
         }
         if grid.vertical.len() < 2 || grid.nx < 3 || grid.ny < 3 {
-            return Err(GenError::Route("the routing grid needs two layers and three tracks each way".into()));
+            return Err(GenError::Route(
+                "the routing grid needs two layers and three tracks each way".into(),
+            ));
         }
         Ok(Self {
             grid,
@@ -234,7 +251,9 @@ impl Router {
     pub fn claim(&mut self, layer: u32, ix: u32, iy: u32, net: u32) -> Result<(), GenError> {
         let id = self.grid.id(layer, ix, iy) as usize;
         if self.hard[id] != 0 && self.hard[id] != net + 1 {
-            return Err(GenError::Internal(format!("node ({layer},{ix},{iy}) is claimed twice")));
+            return Err(GenError::Internal(format!(
+                "node ({layer},{ix},{iy}) is claimed twice"
+            )));
         }
         self.hard[id] = net + 1;
         Ok(())
@@ -276,7 +295,14 @@ impl Router {
 
     /// Shortest path from any source to any target inside a window. Returns the nodes from
     /// the source to the target.
-    fn find(&mut self, net: u32, sources: &[(u32, f32)], targets: &[u32], window: Window, present: f32) -> Result<Option<Vec<u32>>, GenError> {
+    fn find(
+        &mut self,
+        net: u32,
+        sources: &[(u32, f32)],
+        targets: &[u32],
+        window: Window,
+        present: f32,
+    ) -> Result<Option<Vec<u32>>, GenError> {
         self.search += 1;
         let (wx0, wy0, wx1, wy1) = window;
         let layers = self.opts.layers.min(self.grid.vertical.len() as u32);
@@ -287,8 +313,16 @@ impl Router {
             (tx0, ty0, tx1, ty1) = (tx0.min(ix), ty0.min(iy), tx1.max(ix), ty1.max(iy));
         }
         let estimate = |ix: u32, iy: u32| -> f32 {
-            let dx = if ix < tx0 { tx0 - ix } else { ix.saturating_sub(tx1) };
-            let dy = if iy < ty0 { ty0 - iy } else { iy.saturating_sub(ty1) };
+            let dx = if ix < tx0 {
+                tx0 - ix
+            } else {
+                ix.saturating_sub(tx1)
+            };
+            let dy = if iy < ty0 {
+                ty0 - iy
+            } else {
+                iy.saturating_sub(ty1)
+            };
             (dx + dy) as f32
         };
         let mut heap = BinaryHeap::new();
@@ -301,7 +335,11 @@ impl Router {
             self.seen[n] = self.search;
             self.dist[n] = cost;
             self.prev[n] = u32::MAX;
-            heap.push(Entry { f: cost + estimate(ix, iy), g: cost, node });
+            heap.push(Entry {
+                f: cost + estimate(ix, iy),
+                g: cost,
+                node,
+            });
         }
         while let Some(Entry { g, node, .. }) = heap.pop() {
             if g > self.dist[node as usize] {
@@ -319,7 +357,10 @@ impl Router {
             }
             self.expansions += 1;
             if self.expansions > self.opts.max_expansions {
-                return Err(GenError::Route(format!("the expansion budget of {} is used up", self.opts.max_expansions)));
+                return Err(GenError::Route(format!(
+                    "the expansion budget of {} is used up",
+                    self.opts.max_expansions
+                )));
             }
             let (layer, ix, iy) = self.grid.split(node);
             let mut next = [(u32::MAX, 0.0f32); 4];
@@ -350,7 +391,9 @@ impl Router {
                 if m == u32::MAX {
                     continue;
                 }
-                let Some(factor) = self.factor(m, net, present) else { continue };
+                let Some(factor) = self.factor(m, net, present) else {
+                    continue;
+                };
                 let cost = g + edge * factor;
                 let mi = m as usize;
                 if self.seen[mi] == self.search && self.dist[mi] <= cost {
@@ -360,7 +403,11 @@ impl Router {
                 self.dist[mi] = cost;
                 self.prev[mi] = node;
                 let (_, mx, my) = self.grid.split(m);
-                heap.push(Entry { f: cost + estimate(mx, my), g: cost, node: m });
+                heap.push(Entry {
+                    f: cost + estimate(mx, my),
+                    g: cost,
+                    node: m,
+                });
             }
         }
         Ok(None)
@@ -368,7 +415,11 @@ impl Router {
 
     /// The order in which the terminals join the tree: nearest to what is connected first.
     fn order(task: &NetTask, start: Option<(u32, u32)>) -> Vec<usize> {
-        let at: Vec<(i64, i64)> = task.terminals.iter().map(|t| (t.candidates[0].ix as i64, t.candidates[0].iy as i64)).collect();
+        let at: Vec<(i64, i64)> = task
+            .terminals
+            .iter()
+            .map(|t| (t.candidates[0].ix as i64, t.candidates[0].iy as i64))
+            .collect();
         let n = at.len();
         let mut best = vec![i64::MAX; n];
         let mut done = vec![false; n];
@@ -402,7 +453,12 @@ impl Router {
 
     /// `widen` enlarges the first search window: a net that keeps losing its tracks may
     /// have to leave the neighbourhood of its pins.
-    fn route_net(&mut self, task: &NetTask, present: f32, widen: u32) -> Result<NetRoute, GenError> {
+    fn route_net(
+        &mut self,
+        task: &NetTask,
+        present: f32,
+        widen: u32,
+    ) -> Result<NetRoute, GenError> {
         self.marker += 1;
         let (nx, ny) = (self.grid.nx, self.grid.ny);
         let mut tree: Vec<u32> = Vec::new();
@@ -414,16 +470,31 @@ impl Router {
         }
         for t in &task.terminals {
             if t.candidates.is_empty() {
-                return Err(GenError::Route(format!("net {}: pin {} cannot be reached from the routing grid", task.name, t.name)));
+                return Err(GenError::Route(format!(
+                    "net {}: pin {} cannot be reached from the routing grid",
+                    task.name, t.name
+                )));
             }
         }
         let order = Self::order(task, task.fixed.last().map(|f| (f.1, f.2)));
         let mut access: Vec<Option<Access>> = vec![None; task.terminals.len()];
-        let mut first = if tree.is_empty() { Some(order[0]) } else { None };
-        let pending: &[usize] = if first.is_some() { &order[1..] } else { &order[..] };
+        let mut first = if tree.is_empty() {
+            Some(order[0])
+        } else {
+            None
+        };
+        let pending: &[usize] = if first.is_some() {
+            &order[1..]
+        } else {
+            &order[..]
+        };
         for &t in pending {
             let terminal = &task.terminals[t];
-            let mut targets: Vec<u32> = terminal.candidates.iter().map(|c| self.grid.id(0, c.ix, c.iy)).collect();
+            let mut targets: Vec<u32> = terminal
+                .candidates
+                .iter()
+                .map(|c| self.grid.id(0, c.ix, c.iy))
+                .collect();
             targets.sort_unstable();
             let (mut bx0, mut by0, mut bx1, mut by1) = (u32::MAX, u32::MAX, 0, 0);
             for c in &terminal.candidates {
@@ -434,7 +505,8 @@ impl Router {
             let near = |ix: u32, iy: u32| ix.abs_diff(cx) + iy.abs_diff(cy);
             if let Some(f) = first {
                 for c in &task.terminals[f].candidates {
-                    (bx0, by0, bx1, by1) = (bx0.min(c.ix), by0.min(c.iy), bx1.max(c.ix), by1.max(c.iy));
+                    (bx0, by0, bx1, by1) =
+                        (bx0.min(c.ix), by0.min(c.iy), bx1.max(c.ix), by1.max(c.iy));
                 }
             } else {
                 let mut best = (u32::MAX, 0, 0);
@@ -444,14 +516,24 @@ impl Router {
                         best = (near(ix, iy), ix, iy);
                     }
                 }
-                (bx0, by0, bx1, by1) = (bx0.min(best.1), by0.min(best.2), bx1.max(best.1), by1.max(best.2));
+                (bx0, by0, bx1, by1) = (
+                    bx0.min(best.1),
+                    by0.min(best.2),
+                    bx1.max(best.1),
+                    by1.max(best.2),
+                );
             }
             let mut path = None;
             for attempt in 0..=WINDOWS.len() {
                 let window: Window = match WINDOWS.get(attempt) {
                     Some(&m) => {
                         let m = m + widen;
-                        (bx0.saturating_sub(m).max(1), by0.saturating_sub(m).max(1), (bx1 + m).min(nx - 2), (by1 + m).min(ny - 2))
+                        (
+                            bx0.saturating_sub(m).max(1),
+                            by0.saturating_sub(m).max(1),
+                            (bx1 + m).min(nx - 2),
+                            (by1 + m).min(ny - 2),
+                        )
                     }
                     None => (1, 1, nx - 2, ny - 2),
                 };
@@ -467,7 +549,12 @@ impl Router {
                     for &n in &tree {
                         let (_, ix, iy) = self.grid.split(n);
                         // A port stub starts on the macro edge, outside the window.
-                        if (ix >= window.0 && ix <= window.2 && iy + 1 >= window.1 && iy <= window.3) || attempt == WINDOWS.len() {
+                        if (ix >= window.0
+                            && ix <= window.2
+                            && iy + 1 >= window.1
+                            && iy <= window.3)
+                            || attempt == WINDOWS.len()
+                        {
                             sources.push((n, 0.0));
                         }
                     }
@@ -481,11 +568,18 @@ impl Router {
                 }
             }
             let Some(path) = path else {
-                return Err(GenError::Route(format!("net {}: no path to pin {}", task.name, terminal.name)));
+                return Err(GenError::Route(format!(
+                    "net {}: no path to pin {}",
+                    task.name, terminal.name
+                )));
             };
             let pick = |node: u32, t: usize, grid: &RouteGrid| -> Option<Access> {
                 let (_, ix, iy) = grid.split(node);
-                task.terminals[t].candidates.iter().copied().find(|c| c.ix == ix && c.iy == iy)
+                task.terminals[t]
+                    .candidates
+                    .iter()
+                    .copied()
+                    .find(|c| c.ix == ix && c.iy == iy)
             };
             if let Some(f) = first.take() {
                 access[f] = pick(path[0], f, &self.grid);
@@ -507,12 +601,22 @@ impl Router {
         }
         let mut chosen = Vec::with_capacity(access.len());
         for (a, t) in access.into_iter().zip(&task.terminals) {
-            chosen.push(a.ok_or_else(|| GenError::Internal(format!("net {}: pin {} was not connected", task.name, t.name)))?);
+            chosen.push(a.ok_or_else(|| {
+                GenError::Internal(format!(
+                    "net {}: pin {} was not connected",
+                    task.name, t.name
+                ))
+            })?);
         }
         tree.sort_unstable();
         vias.sort_unstable();
         vias.dedup();
-        Ok(NetRoute { net: task.net, nodes: tree, vias, access: chosen })
+        Ok(NetRoute {
+            net: task.net,
+            nodes: tree,
+            vias,
+            access: chosen,
+        })
     }
 
     fn occupy(&mut self, route: &NetRoute, add: bool) {
@@ -554,7 +658,11 @@ impl Router {
             for t in &task.terminals {
                 for c in &t.candidates {
                     let id = self.grid.id(0, c.ix, c.iy) as usize;
-                    self.soft[id] = if self.soft[id] == 0 || self.soft[id] == task.net + 1 { task.net + 1 } else { u32::MAX };
+                    self.soft[id] = if self.soft[id] == 0 || self.soft[id] == task.net + 1 {
+                        task.net + 1
+                    } else {
+                        u32::MAX
+                    };
                 }
             }
             for &(l, ix, iy) in &task.fixed {
@@ -564,11 +672,20 @@ impl Router {
         // Short nets first: they have the least freedom.
         let span = |t: &NetTask| -> u32 {
             let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
-            let points = t.terminals.iter().filter_map(|t| t.candidates.first()).map(|c| (c.ix, c.iy)).chain(t.fixed.iter().map(|f| (f.1, f.2)));
+            let points = t
+                .terminals
+                .iter()
+                .filter_map(|t| t.candidates.first())
+                .map(|c| (c.ix, c.iy))
+                .chain(t.fixed.iter().map(|f| (f.1, f.2)));
             for (x, y) in points {
                 (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
             }
-            if x0 == u32::MAX { 0 } else { (x1 - x0) + (y1 - y0) }
+            if x0 == u32::MAX {
+                0
+            } else {
+                (x1 - x0) + (y1 - y0)
+            }
         };
         let mut order: Vec<usize> = (0..tasks.len()).collect();
         order.sort_by_key(|&i| (span(&tasks[i]), i));
@@ -597,15 +714,21 @@ impl Router {
                 break;
             }
             if trace {
-                eprintln!("route: round {iterations}: {} of {} nets in conflict", bad.len(), tasks.len());
+                eprintln!(
+                    "route: round {iterations}: {} of {} nets in conflict",
+                    bad.len(),
+                    tasks.len()
+                );
             }
             // A quarter of all nets still fighting after 30 rounds: the grid is too small
             // for the demand, and further rounds only cost time.
             let hopeless = iterations >= 30 && bad.len() * 4 > tasks.len();
             if iterations == self.opts.max_iterations || hopeless {
                 // Name the first few nets with the nodes they fight over and their rivals.
-                let name_of: std::collections::BTreeMap<u32, &str> = tasks.iter().map(|t| (t.net, t.name.as_str())).collect();
-                let mut holders: std::collections::BTreeMap<u32, Vec<u32>> = std::collections::BTreeMap::new();
+                let name_of: std::collections::BTreeMap<u32, &str> =
+                    tasks.iter().map(|t| (t.net, t.name.as_str())).collect();
+                let mut holders: std::collections::BTreeMap<u32, Vec<u32>> =
+                    std::collections::BTreeMap::new();
                 for r in &routes {
                     for &n in &r.nodes {
                         holders.entry(n).or_default().push(r.net);
@@ -617,15 +740,28 @@ impl Router {
                     let mut clashes = Vec::new();
                     for &n in &r.nodes {
                         let mut rivals: Vec<u32> = Vec::new();
-                        for m in std::iter::once(n).chain(self.grid.along(n).into_iter().flatten()) {
-                            rivals.extend(holders.get(&m).into_iter().flatten().filter(|&&o| o != r.net));
+                        for m in std::iter::once(n).chain(self.grid.along(n).into_iter().flatten())
+                        {
+                            rivals.extend(
+                                holders
+                                    .get(&m)
+                                    .into_iter()
+                                    .flatten()
+                                    .filter(|&&o| o != r.net),
+                            );
                         }
                         rivals.sort_unstable();
                         rivals.dedup();
                         if !rivals.is_empty() && clashes.len() < 3 {
                             let (l, ix, iy) = self.grid.split(n);
-                            let names: Vec<&str> = rivals.iter().map(|o| name_of.get(o).copied().unwrap_or("?")).collect();
-                            clashes.push(format!("layer {l} track ({ix},{iy}) with {}", names.join("/")));
+                            let names: Vec<&str> = rivals
+                                .iter()
+                                .map(|o| name_of.get(o).copied().unwrap_or("?"))
+                                .collect();
+                            clashes.push(format!(
+                                "layer {l} track ({ix},{iy}) with {}",
+                                names.join("/")
+                            ));
                         }
                     }
                     detail.push(format!("{}: {}", tasks[i].name, clashes.join("; ")));
@@ -634,11 +770,29 @@ impl Router {
                 if let Some(path) = std::env::var_os("RUSTSRAM_ROUTE_DUMP") {
                     let mut text = String::new();
                     for (task, r) in tasks.iter().zip(&routes) {
-                        let nodes: Vec<String> = r.nodes.iter().map(|&n| {
-                            let (l, ix, iy) = self.grid.split(n);
-                            format!("{l}:{ix}:{iy}")
-                        }).collect();
-                        text.push_str(&format!("{} {} {}\n", task.name, if bad.contains(&tasks.iter().position(|t| t.net == task.net).unwrap_or(usize::MAX)) { "BAD" } else { "ok" }, nodes.join(" ")));
+                        let nodes: Vec<String> = r
+                            .nodes
+                            .iter()
+                            .map(|&n| {
+                                let (l, ix, iy) = self.grid.split(n);
+                                format!("{l}:{ix}:{iy}")
+                            })
+                            .collect();
+                        text.push_str(&format!(
+                            "{} {} {}\n",
+                            task.name,
+                            if bad.contains(
+                                &tasks
+                                    .iter()
+                                    .position(|t| t.net == task.net)
+                                    .unwrap_or(usize::MAX)
+                            ) {
+                                "BAD"
+                            } else {
+                                "ok"
+                            },
+                            nodes.join(" ")
+                        ));
                     }
                     let _ = std::fs::write(path, text);
                 }
@@ -676,11 +830,25 @@ mod tests {
     use super::*;
 
     fn pin(name: &str, ix: u32, iy: u32) -> Terminal {
-        Terminal { name: name.into(), candidates: vec![Access { ix, iy, patch: None, dx: 0, dy: 0, cost: 0.0 }] }
+        Terminal {
+            name: name.into(),
+            candidates: vec![Access {
+                ix,
+                iy,
+                patch: None,
+                dx: 0,
+                dy: 0,
+                cost: 0.0,
+            }],
+        }
     }
 
     fn grid() -> RouteGrid {
-        RouteGrid { nx: 24, ny: 24, vertical: vec![true, false, true] }
+        RouteGrid {
+            nx: 24,
+            ny: 24,
+            vertical: vec![true, false, true],
+        }
     }
 
     /// No two nets on one node, and none on track neighbours.
@@ -696,7 +864,12 @@ mod tests {
             for &n in &r.nodes {
                 for m in grid.along(n).into_iter().flatten() {
                     let o = owner[m as usize];
-                    assert!(o == 0 || o == r.net + 1, "nets {} and {} touch along a track", r.net, o - 1);
+                    assert!(
+                        o == 0 || o == r.net + 1,
+                        "nets {} and {} touch along a track",
+                        r.net,
+                        o - 1
+                    );
                 }
             }
         }
@@ -706,8 +879,18 @@ mod tests {
     fn crossing_nets_end_on_different_layers() {
         let mut router = Router::new(grid(), RouteOptions::default()).unwrap();
         let tasks = vec![
-            NetTask { net: 0, name: "a".into(), terminals: vec![pin("a0", 4, 10), pin("a1", 18, 10)], fixed: vec![] },
-            NetTask { net: 1, name: "b".into(), terminals: vec![pin("b0", 10, 4), pin("b1", 10, 18)], fixed: vec![] },
+            NetTask {
+                net: 0,
+                name: "a".into(),
+                terminals: vec![pin("a0", 4, 10), pin("a1", 18, 10)],
+                fixed: vec![],
+            },
+            NetTask {
+                net: 1,
+                name: "b".into(),
+                terminals: vec![pin("b0", 10, 4), pin("b1", 10, 18)],
+                fixed: vec![],
+            },
         ];
         let (routes, stats) = router.route(&tasks).unwrap();
         assert_legal(router.grid(), &routes);
@@ -716,7 +899,12 @@ mod tests {
         for (task, route) in tasks.iter().zip(&routes) {
             for t in &task.terminals {
                 let c = t.candidates[0];
-                assert!(route.nodes.binary_search(&router.grid().id(0, c.ix, c.iy)).is_ok());
+                assert!(
+                    route
+                        .nodes
+                        .binary_search(&router.grid().id(0, c.ix, c.iy))
+                        .is_ok()
+                );
             }
         }
     }
@@ -740,10 +928,17 @@ mod tests {
     #[test]
     fn a_port_stub_is_the_start_of_its_net() {
         let mut router = Router::new(grid(), RouteOptions::default()).unwrap();
-        let tasks = vec![NetTask { net: 3, name: "p".into(), terminals: vec![pin("d", 12, 15)], fixed: vec![(0, 6, 0), (0, 6, 1)] }];
+        let tasks = vec![NetTask {
+            net: 3,
+            name: "p".into(),
+            terminals: vec![pin("d", 12, 15)],
+            fixed: vec![(0, 6, 0), (0, 6, 1)],
+        }];
         let (routes, _) = router.route(&tasks).unwrap();
         let g = router.grid();
-        assert!(routes[0].nodes.contains(&g.id(0, 6, 0)) && routes[0].nodes.contains(&g.id(0, 12, 15)));
+        assert!(
+            routes[0].nodes.contains(&g.id(0, 6, 0)) && routes[0].nodes.contains(&g.id(0, 12, 15))
+        );
         assert!(!routes[0].vias.is_empty());
     }
 
@@ -753,7 +948,13 @@ mod tests {
         let tasks = vec![NetTask {
             net: 0,
             name: "x".into(),
-            terminals: vec![pin("ok", 3, 3), Terminal { name: "u_cell/A".into(), candidates: vec![] }],
+            terminals: vec![
+                pin("ok", 3, 3),
+                Terminal {
+                    name: "u_cell/A".into(),
+                    candidates: vec![],
+                },
+            ],
             fixed: vec![],
         }];
         let err = router.route(&tasks).unwrap_err().to_string();
@@ -762,7 +963,11 @@ mod tests {
 
     #[test]
     fn the_node_budget_is_checked_before_allocation() {
-        let big = RouteGrid { nx: 10_000, ny: 10_000, vertical: vec![true, false, true] };
+        let big = RouteGrid {
+            nx: 10_000,
+            ny: 10_000,
+            vertical: vec![true, false, true],
+        };
         assert!(Router::new(big, RouteOptions::default()).is_err());
     }
 }
