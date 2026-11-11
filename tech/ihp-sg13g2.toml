@@ -315,6 +315,12 @@ lvs_mismatch = "Netlists don't match"
 "M5.j" = "minimum global Metal5 density of the chip"
 "TM1.c" = "minimum global TopMetal1 density of the chip"
 "TM2.c" = "minimum global TopMetal2 density of the chip"
+# Activ, by the same reasoning and the same evidence: one block of the bitcell kit is
+# 30.9 % Activ, so no macro that is mostly array reaches the 35 % of this rule, and six of
+# the PDK's eighteen one-port macros are below it (1024x32: 34.07 %, 2048x64: 33.06 % in
+# this deck; docs/phase0.md has the list). The rule's upper bound, AFil.g1, stays a macro
+# rule.
+"AFil.g" = "minimum global Activ density of the chip"
 
 [checks.drc_decks]
 density = "libs.tech/klayout/tech/drc/rule_decks/density.drc"

@@ -1,0 +1,10 @@
+# Byte write mask and chip enable: 64 words of 16 bits, four words per row (16 rows, 64 columns).
+name = "sram_64x16_mux4_byte_ce"
+product = "sram"
+pdk = "ihp-sg13g2"
+words = 64
+width = 16
+ports = "1rw"
+column_mux = 4
+write_mask = "byte"
+chip_enable = true

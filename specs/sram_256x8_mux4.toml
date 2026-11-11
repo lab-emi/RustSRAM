@@ -1,0 +1,8 @@
+# Four row blocks: 256 words of 8 bits, four words per row (64 rows, 32 columns).
+name = "sram_256x8_mux4"
+product = "sram"
+pdk = "ihp-sg13g2"
+words = 256
+width = 8
+ports = "1rw"
+column_mux = 4
