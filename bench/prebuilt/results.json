@@ -1,0 +1,2252 @@
+{
+ "pdk": {
+  "name": "IHP-Open-PDK ihp-sg13g2",
+  "tag": "v0.3.0",
+  "commit": "5cccb161f7492697cfa52eb14dc03beb00bdca9e"
+ },
+ "tools": {
+  "magic": "8.3.685",
+  "ngspice": "47 (KLU, OSDI psp103)",
+  "netgen": "1.5.325",
+  "klayout": "0.30.12",
+  "iverilog": "used as oracle"
+ },
+ "corners": {
+  "slow": "mos_ss 1.08 V 125 C",
+  "typ": "mos_tt 1.20 V 25 C",
+  "fast": "mos_ff 1.32 V -55 C"
+ },
+ "macros": {
+  "RM_IHPSG13_1P_64x64_c2_bm_bist": {
+   "extraction": {
+    "tool": "magic flat extract + ext2spice (C to substrate and coupling, cthresh 0; no wire R)",
+    "wall_clock": "0:38.06",
+    "peak_rss_mib": 405.4
+   },
+   "device_count_vs_cdl": {
+    "cdl": {
+     "M:sg13_lv_nmos": 25957,
+     "M:sg13_lv_pmos": 18098,
+     "R:lvsres": 12689
+    },
+    "layout": {
+     "M:sg13_lv_nmos": 25957,
+     "M:sg13_lv_pmos": 18098,
+     "R:r_plain": 12689
+    },
+    "size_classes": 43,
+    "size_classes_differing": 0,
+    "total_width_um": {
+     "cdl": {
+      "sg13_lv_nmos": 14284.76,
+      "sg13_lv_pmos": 14009.62
+     },
+     "layout": {
+      "sg13_lv_nmos": 14284.76,
+      "sg13_lv_pmos": 14009.62
+     }
+    }
+   },
+   "netgen_lvs": {
+    "verdict": [
+     "Netlists match with 18 symmetries with property errors.",
+     "Final result: Top level cell failed pin matching."
+    ],
+    "wall_clock": "1:36.10",
+    "peak_rss_mib": 531.7
+   },
+   "area": {
+    "macro": "RM_IHPSG13_1P_64x64_c2_bm_bist",
+    "lef_size_um": [
+     784.48,
+     64.36
+    ],
+    "lef_area_um2": 50489.1328,
+    "bits": 4096,
+    "um2_per_bit": 12.3264,
+    "bits_per_um2": 0.08113,
+    "gds_bbox_um": [
+     0.0,
+     -0.225,
+     784.48,
+     64.36
+    ],
+    "gds_bbox_area_um2": 50665.640799999994,
+    "prboundary_189_4": {
+     "bbox_um": [
+      0.0,
+      0.0,
+      784.48,
+      64.36
+     ],
+     "area_um2": 50489.13280000001
+    },
+    "sram_marker_25_0": {
+     "bbox_um": [
+      0.0,
+      45.44,
+      784.48,
+      64.36
+     ],
+     "area_um2": 13732.136
+    }
+   },
+   "liberty_vendor_reported": {
+    "slow": {
+     "tcq_rise_ns": 5.1847,
+     "tcq_fall_ns": 5.0717,
+     "leakage_uw": 0.32664699999999997,
+     "area_um2": 50489.1328,
+     "min_pulse_width_ns": 0.4,
+     "clock_internal_power_pj": {
+      "!A_MEN & !A_WEN & !A_REN": 0.0,
+      "!A_MEN & A_WEN & !A_REN": 0.4247,
+      "A_MEN & A_WEN & !A_REN": 41.5954,
+      "A_MEN & A_WEN & A_REN": 47.0354,
+      "A_MEN & !A_WEN & A_REN": 32.9639,
+      "!A_MEN & !A_WEN & A_REN": 0.3531,
+      "!A_MEN & A_WEN & A_REN": 1.7015,
+      "A_MEN & !A_WEN & !A_REN": 0.0
+     }
+    },
+    "typ": {
+     "tcq_rise_ns": 3.0892,
+     "tcq_fall_ns": 3.0271,
+     "leakage_uw": 0.0495039,
+     "area_um2": 50489.1328,
+     "min_pulse_width_ns": 0.21,
+     "clock_internal_power_pj": {
+      "!A_MEN & !A_WEN & !A_REN": 0.0,
+      "!A_MEN & A_WEN & !A_REN": 2.5876,
+      "A_MEN & A_WEN & !A_REN": 50.4983,
+      "A_MEN & A_WEN & A_REN": 56.8028,
+      "A_MEN & !A_WEN & A_REN": 39.0507,
+      "!A_MEN & !A_WEN & A_REN": 0.2514,
+      "!A_MEN & A_WEN & A_REN": 2.0967,
+      "A_MEN & !A_WEN & !A_REN": 0.0
+     }
+    },
+    "fast": {
+     "tcq_rise_ns": 1.8971,
+     "tcq_fall_ns": 1.8619,
+     "leakage_uw": 0.1173985,
+     "area_um2": 50489.1328,
+     "min_pulse_width_ns": 0.12,
+     "clock_internal_power_pj": {
+      "!A_MEN & !A_WEN & !A_REN": 0.0,
+      "!A_MEN & A_WEN & !A_REN": 0.6988,
+      "A_MEN & A_WEN & !A_REN": 64.0995,
+      "A_MEN & A_WEN & A_REN": 72.7872,
+      "A_MEN & !A_WEN & A_REN": 47.3058,
+      "!A_MEN & !A_WEN & A_REN": 0.4585,
+      "!A_MEN & A_WEN & A_REN": 2.6572,
+      "A_MEN & !A_WEN & !A_REN": 0.0
+     }
+    }
+   },
+   "whole_macro": {
+    "netlists": {
+     "1p64x64_dut/prep.json": {
+      "top": "RM_IHPSG13_1P_64x64_c2_bm_bist",
+      "mos_mode": "direct",
+      "pre_layout": 1,
+      "cmin_fF": 0.0,
+      "short_res_ohm": 0.0,
+      "mos_fingers": 44055,
+      "nmos_width_um": 14284.76,
+      "pmos_width_um": 14009.62,
+      "mos_size_classes": 43,
+      "capacitors_in": 477037,
+      "capacitors_zero_dropped": 210219,
+      "capacitors_out": 266818,
+      "couplings_grounded": 0,
+      "total_capacitance_fF": 24970.438,
+      "resistors_in": 12689,
+      "resistors_out": 12689,
+      "nodes": 42491,
+      "pins": 346
+     }
+    }
+   },
+   "cone4": {
+    "slow": {
+     "runs": [
+      {
+       "run": "runs/1p64x64_cone4_slow/T5.2",
+       "corner": "slow",
+       "period_ns": 5.2,
+       "completed": true,
+       "pass": false,
+       "functional_pass": false,
+       "errors": [
+        5,
+        8,
+        9,
+        10,
+        11,
+        14,
+        15,
+        16
+       ],
+       "cycles_checked": 18,
+       "reads_checked": 10,
+       "internal_check": {
+        "bitcell_pairs": 256,
+        "not_at_rails": 0,
+        "flipped": 4,
+        "predicted_flips": 8,
+        "ok": false
+       },
+       "verilog_oracle": {
+        "simulator": "iverilog",
+        "cycles_compared": 18,
+        "known_bits_compared": 40,
+        "mismatching_cycles": [
+         8,
+         9,
+         10,
+         14,
+         16
+        ],
+        "ok": false
+       },
+       "tcq_rise_ns": {
+        "max": 0.3407,
+        "min": 0.2131,
+        "n": 6
+       },
+       "tcq_fall_ns": {
+        "max": 0.2157,
+        "min": 0.0998,
+        "n": 7
+       },
+       "liberty_tcq_ns": 5.1847,
+       "reads_settled_at_liberty_tcq": "10 of 10",
+       "energy_pj": {
+        "read": {
+         "n": 9,
+         "mean": 5.2257,
+         "min": 1.4754,
+         "max": 7.6606
+        },
+        "write": {
+         "n": 5,
+         "mean": 7.6457,
+         "min": 6.9814,
+         "max": 8.7406
+        },
+        "nop": {
+         "n": 1,
+         "mean": 3.2806,
+         "min": 3.2806,
+         "max": 3.2806
+        },
+        "wthru": {
+         "n": 1,
+         "mean": 7.5579,
+         "min": 7.5579,
+         "max": 7.5579
+        }
+       },
+       "energy_minus_leakage": true,
+       "energy_window_contains_access": true,
+       "leakage_idle_tail_uw": 0.9882,
+       "leakage_idle_tail_windows_uw": [
+        1.0454,
+        0.931
+       ],
+       "reduced": {
+        "kind": "cone",
+        "keep_pins": [
+         "A_DOUT_0",
+         "A_DOUT_21",
+         "A_DOUT_42",
+         "A_DOUT_63"
+        ],
+        "mos": 4086,
+        "mos_whole": 44055,
+        "compared_bits": [
+         4
+        ],
+        "note": "energy and leakage are those of the kept transistors only"
+       },
+       "wall_clock": "20:35.54",
+       "peak_rss_mib": 128.2,
+       "wall_s_per_cycle": {
+        "mean": 63.3,
+        "max": 86.4,
+        "n": 19
+       }
+      },
+      {
+       "run": "runs/1p64x64_cone4_slow/T5.5",
+       "corner": "slow",
+       "period_ns": 5.5,
+       "completed": true,
+       "pass": false,
+       "functional_pass": false,
+       "errors": [
+        9,
+        16
+       ],
+       "cycles_checked": 18,
+       "reads_checked": 10,
+       "internal_check": {
+        "bitcell_pairs": 256,
+        "not_at_rails": 0,
+        "flipped": 4,
+        "predicted_flips": 5,
+        "ok": false
+       },
+       "verilog_oracle": {
+        "simulator": "iverilog",
+        "cycles_compared": 18,
+        "known_bits_compared": 40,
+        "mismatching_cycles": [
+         9,
+         16
+        ],
+        "ok": false
+       },
+       "tcq_rise_ns": {
+        "max": 5.4131,
+        "min": 0.0374,
+        "n": 6
+       },
+       "tcq_fall_ns": {
+        "max": 5.4142,
+        "min": 5.2867,
+        "n": 8
+       },
+       "liberty_tcq_ns": 5.1847,
+       "reads_settled_at_liberty_tcq": "2 of 10",
+       "energy_pj": {
+        "read": {
+         "n": 9,
+         "mean": 5.2891,
+         "min": 1.8187,
+         "max": 7.7578
+        },
+        "write": {
+         "n": 5,
+         "mean": 7.6445,
+         "min": 6.9702,
+         "max": 8.6985
+        },
+        "nop": {
+         "n": 1,
+         "mean": 2.9779,
+         "min": 2.9779,
+         "max": 2.9779
+        },
+        "wthru": {
+         "n": 1,
+         "mean": 7.6473,
+         "min": 7.6473,
+         "max": 7.6473
+        }
+       },
+       "energy_minus_leakage": true,
+       "energy_window_contains_access": false,
+       "leakage_idle_tail_uw": 0.9435,
+       "leakage_idle_tail_windows_uw": [
+        0.983,
+        0.9041
+       ],
+       "reduced": {
+        "kind": "cone",
+        "keep_pins": [
+         "A_DOUT_0",
+         "A_DOUT_21",
+         "A_DOUT_42",
+         "A_DOUT_63"
+        ],
+        "mos": 4086,
+        "mos_whole": 44055,
+        "compared_bits": [
+         4
+        ],
+        "note": "energy and leakage are those of the kept transistors only"
+       },
+       "wall_clock": "19:57.20",
+       "peak_rss_mib": 129.4,
+       "wall_s_per_cycle": {
+        "mean": 60.2,
+        "max": 105.9,
+        "n": 19
+       }
+      },
+      {
+       "run": "runs/1p64x64_cone4_slow/T5.55",
+       "corner": "slow",
+       "period_ns": 5.55,
+       "completed": true,
+       "pass": true,
+       "functional_pass": true,
+       "errors": [],
+       "cycles_checked": 18,
+       "reads_checked": 10,
+       "internal_check": {
+        "bitcell_pairs": 256,
+        "not_at_rails": 0,
+        "flipped": 4,
+        "predicted_flips": 4,
+        "ok": true
+       },
+       "verilog_oracle": {
+        "simulator": "iverilog",
+        "cycles_compared": 18,
+        "known_bits_compared": 40,
+        "mismatching_cycles": [],
+        "ok": true
+       },
+       "tcq_rise_ns": {
+        "max": 5.539,
+        "min": 5.4112,
+        "n": 8
+       },
+       "tcq_fall_ns": {
+        "max": 5.4142,
+        "min": 5.286,
+        "n": 10
+       },
+       "liberty_tcq_ns": 5.1847,
+       "reads_settled_at_liberty_tcq": "2 of 10",
+       "energy_pj": {
+        "read": {
+         "n": 9,
+         "mean": 5.2948,
+         "min": 1.859,
+         "max": 7.7416
+        },
+        "write": {
+         "n": 5,
+         "mean": 7.6516,
+         "min": 6.9877,
+         "max": 8.698
+        },
+        "nop": {
+         "n": 1,
+         "mean": 2.937,
+         "min": 2.937,
+         "max": 2.937
+        },
+        "wthru": {
+         "n": 1,
+         "mean": 7.6524,
+         "min": 7.6524,
+         "max": 7.6524
+        }
+       },
+       "energy_minus_leakage": true,
+       "energy_window_contains_access": false,
+       "leakage_idle_tail_uw": 0.9385,
+       "leakage_idle_tail_windows_uw": [
+        0.9768,
+        0.9003
+       ],
+       "reduced": {
+        "kind": "cone",
+        "keep_pins": [
+         "A_DOUT_0",
+         "A_DOUT_21",
+         "A_DOUT_42",
+         "A_DOUT_63"
+        ],
+        "mos": 4086,
+        "mos_whole": 44055,
+        "compared_bits": [
+         4
+        ],
+        "note": "energy and leakage are those of the kept transistors only"
+       },
+       "wall_clock": "20:42.30",
+       "peak_rss_mib": 129.7,
+       "wall_s_per_cycle": {
+        "mean": 62.5,
+        "max": 106.0,
+        "n": 19
+       }
+      },
+      {
+       "run": "runs/1p64x64_cone4_slow/T5.6",
+       "corner": "slow",
+       "period_ns": 5.6,
+       "completed": true,
+       "pass": true,
+       "functional_pass": true,
+       "errors": [],
+       "cycles_checked": 18,
+       "reads_checked": 10,
+       "internal_check": {
+        "bitcell_pairs": 256,
+        "not_at_rails": 0,
+        "flipped": 4,
+        "predicted_flips": 4,
+        "ok": true
+       },
+       "verilog_oracle": {
+        "simulator": "iverilog",
+        "cycles_compared": 18,
+        "known_bits_compared": 40,
+        "mismatching_cycles": [],
+        "ok": true
+       },
+       "tcq_rise_ns": {
+        "max": 5.5389,
+        "min": 5.4127,
+        "n": 8
+       },
+       "tcq_fall_ns": {
+        "max": 5.4141,
+        "min": 5.2877,
+        "n": 10
+       },
+       "liberty_tcq_ns": 5.1847,
+       "reads_settled_at_liberty_tcq": "2 of 10",
+       "energy_pj": {
+        "read": {
+         "n": 9,
+         "mean": 5.2999,
+         "min": 1.8945,
+         "max": 7.7248
+        },
+        "write": {
+         "n": 5,
+         "mean": 7.6592,
+         "min": 7.0045,
+         "max": 8.6994
+        },
+        "nop": {
+         "n": 1,
+         "mean": 2.8984,
+         "min": 2.8984,
+         "max": 2.8984
+        },
+        "wthru": {
+         "n": 1,
+         "mean": 7.6558,
+         "min": 7.6558,
+         "max": 7.6558
+        }
+       },
+       "energy_minus_leakage": true,
+       "energy_window_contains_access": false,
+       "leakage_idle_tail_uw": 0.9334,
+       "leakage_idle_tail_windows_uw": [
+        0.9707,
+        0.8961
+       ],
+       "reduced": {
+        "kind": "cone",
+        "keep_pins": [
+         "A_DOUT_0",
+         "A_DOUT_21",
+         "A_DOUT_42",
+         "A_DOUT_63"
+        ],
+        "mos": 4086,
+        "mos_whole": 44055,
+        "compared_bits": [
+         4
+        ],
+        "note": "energy and leakage are those of the kept transistors only"
+       },
+       "wall_clock": "19:07.33",
+       "peak_rss_mib": 129.9,
+       "wall_s_per_cycle": {
+        "mean": 58.4,
+        "max": 92.4,
+        "n": 19
+       }
+      },
+      {
+       "run": "runs/1p64x64_cone4_slow/T5.8",
+       "corner": "slow",
+       "period_ns": 5.8,
+       "completed": true,
+       "pass": true,
+       "functional_pass": true,
+       "errors": [],
+       "cycles_checked": 18,
+       "reads_checked": 10,
+       "internal_check": {
+        "bitcell_pairs": 256,
+        "not_at_rails": 0,
+        "flipped": 4,
+        "predicted_flips": 4,
+        "ok": true
+       },
+       "verilog_oracle": {
+        "simulator": "iverilog",
+        "cycles_compared": 18,
+        "known_bits_compared": 40,
+        "mismatching_cycles": [],
+        "ok": true
+       },
+       "tcq_rise_ns": {
+        "max": 5.5381,
+        "min": 5.4129,
+        "n": 8
+       },
+       "tcq_fall_ns": {
+        "max": 5.4134,
+        "min": 5.2875,
+        "n": 10
+       },
+       "liberty_tcq_ns": 5.1847,
+       "reads_settled_at_liberty_tcq": "2 of 10",
+       "energy_pj": {
+        "read": {
+         "n": 9,
+         "mean": 5.3153,
+         "min": 2.0116,
+         "max": 7.6411
+        },
+        "write": {
+         "n": 5,
+         "mean": 7.6898,
+         "min": 7.0835,
+         "max": 8.7104
+        },
+        "nop": {
+         "n": 1,
+         "mean": 2.765,
+         "min": 2.765,
+         "max": 2.765
+        },
+        "wthru": {
+         "n": 1,
+         "mean": 7.6919,
+         "min": 7.6919,
+         "max": 7.6919
+        }
+       },
+       "energy_minus_leakage": true,
+       "energy_window_contains_access": false,
+       "leakage_idle_tail_uw": 0.9148,
+       "leakage_idle_tail_windows_uw": [
+        0.9489,
+        0.8806
+       ],
+       "reduced": {
+        "kind": "cone",
+        "keep_pins": [
+         "A_DOUT_0",
+         "A_DOUT_21",
+         "A_DOUT_42",
+         "A_DOUT_63"
+        ],
+        "mos": 4086,
+        "mos_whole": 44055,
+        "compared_bits": [
+         4
+        ],
+        "note": "energy and leakage are those of the kept transistors only"
+       },
+       "wall_clock": "22:00.37",
+       "peak_rss_mib": 130.4,
+       "wall_s_per_cycle": {
+        "mean": 67.5,
+        "max": 102.0,
+        "n": 19
+       }
+      },
+      {
+       "run": "runs/1p64x64_cone4_slow/T6.1",
+       "corner": "slow",
+       "period_ns": 6.1,
+       "completed": true,
+       "pass": true,
+       "functional_pass": true,
+       "errors": [],
+       "cycles_checked": 18,
+       "reads_checked": 10,
+       "internal_check": {
+        "ok": null,
+        "status": "unverified: final.ic does not hold the end state of the run (supplies at 0 V in the file, recorded at t=0 after a spurious restart)"
+       },
+       "verilog_oracle": {
+        "simulator": "iverilog",
+        "cycles_compared": 18,
+        "known_bits_compared": 40,
+        "mismatching_cycles": [],
+        "ok": true
+       },
+       "tcq_rise_ns": {
+        "max": 5.5389,
+        "min": 5.4131,
+        "n": 8
+       },
+       "tcq_fall_ns": {
+        "max": 5.414,
+        "min": 5.2879,
+        "n": 10
+       },
+       "liberty_tcq_ns": 5.1847,
+       "reads_settled_at_liberty_tcq": "2 of 10",
+       "energy_pj": {
+        "read": {
+         "n": 9,
+         "mean": 5.3072,
+         "min": 2.1165,
+         "max": 7.4536
+        },
+        "write": {
+         "n": 5,
+         "mean": 7.7743,
+         "min": 7.1719,
+         "max": 8.7158
+        },
+        "nop": {
+         "n": 1,
+         "mean": 2.6501,
+         "min": 2.6501,
+         "max": 2.6501
+        },
+        "wthru": {
+         "n": 1,
+         "mean": 7.7331,
+         "min": 7.7331,
+         "max": 7.7331
+        }
+       },
+       "energy_minus_leakage": false,
+       "energy_window_contains_access": false,
+       "reduced": {
+        "kind": "cone",
+        "keep_pins": [
+         "A_DOUT_0",
+         "A_DOUT_21",
+         "A_DOUT_42",
+         "A_DOUT_63"
+        ],
+        "mos": 4086,
+        "mos_whole": 44055,
+        "compared_bits": [
+         4
+        ],
+        "note": "energy and leakage are those of the kept transistors only"
+       },
+       "wall_clock": "19:59.34",
+       "peak_rss_mib": 129.0,
+       "wall_s_per_cycle": {
+        "mean": 63.7,
+        "max": 89.6,
+        "n": 18
+       }
+      }
+     ],
+     "period_scan": {
+      "shortest_passing_ns": 5.55,
+      "longest_failing_ns": 5.5,
+      "resolution_ns": 0.05,
+      "periods_run": [
+       {
+        "period_ns": 5.2,
+        "pass": false,
+        "errors": [
+         5,
+         8,
+         9,
+         10,
+         11,
+         14,
+         15,
+         16
+        ],
+        "tcq_max_ns": 0.3407
+       },
+       {
+        "period_ns": 5.5,
+        "pass": false,
+        "errors": [
+         9,
+         16
+        ],
+        "tcq_max_ns": 5.4142
+       },
+       {
+        "period_ns": 5.55,
+        "pass": true,
+        "errors": [],
+        "tcq_max_ns": 5.539
+       },
+       {
+        "period_ns": 5.6,
+        "pass": true,
+        "errors": [],
+        "tcq_max_ns": 5.5389
+       },
+       {
+        "period_ns": 5.8,
+        "pass": true,
+        "errors": [],
+        "tcq_max_ns": 5.5381
+       },
+       {
+        "period_ns": 6.1,
+        "pass": true,
+        "errors": [],
+        "tcq_max_ns": 5.5389
+       }
+      ]
+     }
+    },
+    "typ": {
+     "runs": [
+      {
+       "run": "runs/1p64x64_cone4_typ/T8",
+       "corner": "typ",
+       "period_ns": 8.0,
+       "completed": true,
+       "pass": true,
+       "functional_pass": true,
+       "errors": [],
+       "cycles_checked": 18,
+       "reads_checked": 10,
+       "internal_check": {
+        "bitcell_pairs": 256,
+        "not_at_rails": 0,
+        "flipped": 4,
+        "predicted_flips": 4,
+        "ok": true
+       },
+       "verilog_oracle": {
+        "simulator": "iverilog",
+        "cycles_compared": 18,
+        "known_bits_compared": 40,
+        "mismatching_cycles": [],
+        "ok": true
+       },
+       "tcq_rise_ns": {
+        "max": 3.4505,
+        "min": 3.3621,
+        "n": 8
+       },
+       "tcq_fall_ns": {
+        "max": 3.3737,
+        "min": 3.285,
+        "n": 10
+       },
+       "liberty_tcq_ns": 3.0892,
+       "reads_settled_at_liberty_tcq": "2 of 10",
+       "energy_pj": {
+        "read": {
+         "n": 9,
+         "mean": 6.7177,
+         "min": 5.233,
+         "max": 7.514
+        },
+        "write": {
+         "n": 5,
+         "mean": 11.0035,
+         "min": 10.798,
+         "max": 11.2381
+        },
+        "nop": {
+         "n": 1,
+         "mean": 0.5964,
+         "min": 0.5964,
+         "max": 0.5964
+        },
+        "wthru": {
+         "n": 1,
+         "mean": 13.0101,
+         "min": 13.0101,
+         "max": 13.0101
+        }
+       },
+       "energy_minus_leakage": true,
+       "energy_window_contains_access": true,
+       "leakage_idle_tail_uw": 0.1985,
+       "leakage_idle_tail_windows_uw": [
+        0.2092,
+        0.1879
+       ],
+       "reduced": {
+        "kind": "cone",
+        "keep_pins": [
+         "A_DOUT_0",
+         "A_DOUT_21",
+         "A_DOUT_42",
+         "A_DOUT_63"
+        ],
+        "mos": 4086,
+        "mos_whole": 44055,
+        "compared_bits": [
+         4
+        ],
+        "note": "energy and leakage are those of the kept transistors only"
+       },
+       "wall_clock": "23:25.71",
+       "peak_rss_mib": 133.9,
+       "wall_s_per_cycle": {
+        "mean": 74.4,
+        "max": 112.2,
+        "n": 18
+       }
+      }
+     ]
+    },
+    "trial_stimulus": [
+     {
+      "run": "runs/1p64x64_cone4_trial/T8",
+      "corner": "typ",
+      "period_ns": 8.0,
+      "completed": true,
+      "pass": true,
+      "functional_pass": true,
+      "errors": [],
+      "cycles_checked": 4,
+      "reads_checked": 1,
+      "internal_check": {
+       "bitcell_pairs": 256,
+       "not_at_rails": 0,
+       "flipped": 3,
+       "predicted_flips": null,
+       "ok": null,
+       "status": "unverified: flip count not predictable (a written word was not read first)"
+      },
+      "verilog_oracle": {
+       "simulator": "iverilog",
+       "cycles_compared": 4,
+       "known_bits_compared": 4,
+       "mismatching_cycles": [],
+       "ok": true
+      },
+      "tcq_fall_ns": {
+       "max": 3.372,
+       "min": 3.3719,
+       "n": 2
+      },
+      "liberty_tcq_ns": 3.0892,
+      "reads_settled_at_liberty_tcq": "0 of 1",
+      "energy_pj": {
+       "write": {
+        "n": 1,
+        "mean": 6.9729,
+        "min": 6.9729,
+        "max": 6.9729
+       },
+       "read": {
+        "n": 1,
+        "mean": 7.1851,
+        "min": 7.1851,
+        "max": 7.1851
+       }
+      },
+      "energy_minus_leakage": true,
+      "energy_window_contains_access": true,
+      "leakage_idle_tail_uw": 0.2481,
+      "leakage_idle_tail_windows_uw": [
+       0.2544,
+       0.2419
+      ],
+      "reduced": {
+       "kind": "cone",
+       "keep_pins": [
+        "A_DOUT_0",
+        "A_DOUT_21",
+        "A_DOUT_42",
+        "A_DOUT_63"
+       ],
+       "mos": 4086,
+       "mos_whole": 44055,
+       "compared_bits": [
+        4
+       ],
+       "note": "energy and leakage are those of the kept transistors only"
+      },
+      "wall_clock": "4:26.47",
+      "peak_rss_mib": 120.1,
+      "wall_s_per_cycle": {
+       "mean": 45.0,
+       "max": 81.8,
+       "n": 5
+      }
+     }
+    ],
+    "netlists": {
+     "1p64x64_cone4_slow_dut/cone.json": {
+      "source": "runs/1p64x64_dut",
+      "keep_pins": [
+       "A_DOUT_0",
+       "A_DOUT_21",
+       "A_DOUT_42",
+       "A_DOUT_63"
+      ],
+      "mos_in": 44055,
+      "mos_out": 4086,
+      "components": 4710,
+      "components_kept": 492,
+      "largest_components": [
+       216,
+       216,
+       216,
+       216,
+       216
+      ],
+      "rail_nodes_through_resistors": 0,
+      "removed_driven_pins": 60,
+      "capacitors_out": 29537,
+      "couplings_to_removed_nodes_grounded": 51392,
+      "capacitors_dropped": 109919,
+      "resistors_out": 5009,
+      "gate_loads": {
+       "pass": 8460,
+       "on": 2404
+      },
+      "gate_load_nodes": 4125,
+      "gate_load_total_fF": 7341.257,
+      "gate_cap": "runs/1p64x64_gatecap_slow/gatecap.json",
+      "gate_cap_corner": "slow"
+     },
+     "1p64x64_cone4_typ_dut/cone.json": {
+      "source": "runs/1p64x64_dut",
+      "keep_pins": [
+       "A_DOUT_0",
+       "A_DOUT_21",
+       "A_DOUT_42",
+       "A_DOUT_63"
+      ],
+      "mos_in": 44055,
+      "mos_out": 4086,
+      "components": 4710,
+      "components_kept": 492,
+      "largest_components": [
+       216,
+       216,
+       216,
+       216,
+       216
+      ],
+      "rail_nodes_through_resistors": 0,
+      "removed_driven_pins": 60,
+      "capacitors_out": 29537,
+      "couplings_to_removed_nodes_grounded": 51392,
+      "capacitors_dropped": 109919,
+      "resistors_out": 5009,
+      "gate_loads": {
+       "pass": 8460,
+       "on": 2404
+      },
+      "gate_load_nodes": 4125,
+      "gate_load_total_fF": 7716.188,
+      "gate_cap": "runs/1p64x64_gatecap_typ/gatecap.json",
+      "gate_cap_corner": "typ"
+     },
+     "1p64x64_cone4_fast_dut/cone.json": {
+      "source": "runs/1p64x64_dut",
+      "keep_pins": [
+       "A_DOUT_0",
+       "A_DOUT_21",
+       "A_DOUT_42",
+       "A_DOUT_63"
+      ],
+      "mos_in": 44055,
+      "mos_out": 4086,
+      "components": 4710,
+      "components_kept": 492,
+      "largest_components": [
+       216,
+       216,
+       216,
+       216,
+       216
+      ],
+      "rail_nodes_through_resistors": 0,
+      "removed_driven_pins": 60,
+      "capacitors_out": 29537,
+      "couplings_to_removed_nodes_grounded": 51392,
+      "capacitors_dropped": 109919,
+      "resistors_out": 5009,
+      "gate_loads": {
+       "pass": 8460,
+       "on": 2404
+      },
+      "gate_load_nodes": 4125,
+      "gate_load_total_fF": 8125.908,
+      "gate_cap": "runs/1p64x64_gatecap_fast/gatecap.json",
+      "gate_cap_corner": "fast"
+     }
+    }
+   },
+   "cone2": {
+    "typ": {
+     "runs": [
+      {
+       "run": "runs/1p64x64_cone2_typ/T8",
+       "corner": "typ",
+       "period_ns": 8.0,
+       "completed": true,
+       "pass": true,
+       "functional_pass": true,
+       "errors": [],
+       "cycles_checked": 18,
+       "reads_checked": 10,
+       "internal_check": {
+        "bitcell_pairs": 128,
+        "not_at_rails": 0,
+        "flipped": 3,
+        "predicted_flips": 3,
+        "ok": true
+       },
+       "verilog_oracle": {
+        "simulator": "iverilog",
+        "cycles_compared": 18,
+        "known_bits_compared": 20,
+        "mismatching_cycles": [],
+        "ok": true
+       },
+       "tcq_rise_ns": {
+        "max": 3.4508,
+        "min": 3.3624,
+        "n": 4
+       },
+       "tcq_fall_ns": {
+        "max": 3.3733,
+        "min": 3.2863,
+        "n": 4
+       },
+       "liberty_tcq_ns": 3.0892,
+       "reads_settled_at_liberty_tcq": "4 of 10",
+       "energy_pj": {
+        "read": {
+         "n": 9,
+         "mean": 5.9782,
+         "min": 4.5537,
+         "max": 6.7597
+        },
+        "write": {
+         "n": 5,
+         "mean": 10.1268,
+         "min": 9.9441,
+         "max": 10.2977
+        },
+        "nop": {
+         "n": 1,
+         "mean": 0.5809,
+         "min": 0.5809,
+         "max": 0.5809
+        },
+        "wthru": {
+         "n": 1,
+         "mean": 11.9323,
+         "min": 11.9323,
+         "max": 11.9323
+        }
+       },
+       "energy_minus_leakage": true,
+       "energy_window_contains_access": true,
+       "leakage_idle_tail_uw": 0.1565,
+       "leakage_idle_tail_windows_uw": [
+        0.1651,
+        0.1478
+       ],
+       "reduced": {
+        "kind": "cone",
+        "keep_pins": [
+         "A_DOUT_0",
+         "A_DOUT_63"
+        ],
+        "mos": 2856,
+        "mos_whole": 44055,
+        "compared_bits": [
+         2
+        ],
+        "note": "energy and leakage are those of the kept transistors only"
+       },
+       "wall_clock": "18:28.37",
+       "peak_rss_mib": 110.2,
+       "wall_s_per_cycle": {
+        "mean": 56.6,
+        "max": 93.2,
+        "n": 19
+       }
+      }
+     ]
+    },
+    "trial_stimulus": [
+     {
+      "run": "runs/1p64x64_cone2_trial/T8",
+      "corner": "typ",
+      "period_ns": 8.0,
+      "completed": true,
+      "pass": true,
+      "functional_pass": true,
+      "errors": [],
+      "cycles_checked": 4,
+      "reads_checked": 1,
+      "internal_check": {
+       "bitcell_pairs": 128,
+       "not_at_rails": 0,
+       "flipped": 1,
+       "predicted_flips": null,
+       "ok": null,
+       "status": "unverified: flip count not predictable (a written word was not read first)"
+      },
+      "verilog_oracle": {
+       "simulator": "iverilog",
+       "cycles_compared": 4,
+       "known_bits_compared": 2,
+       "mismatching_cycles": [],
+       "ok": true
+      },
+      "tcq_fall_ns": {
+       "max": 3.3721,
+       "min": 3.3721,
+       "n": 1
+      },
+      "liberty_tcq_ns": 3.0892,
+      "reads_settled_at_liberty_tcq": "0 of 1",
+      "energy_pj": {
+       "write": {
+        "n": 1,
+        "mean": 6.114,
+        "min": 6.114,
+        "max": 6.114
+       },
+       "read": {
+        "n": 1,
+        "mean": 6.4705,
+        "min": 6.4705,
+        "max": 6.4705
+       }
+      },
+      "energy_minus_leakage": true,
+      "energy_window_contains_access": true,
+      "leakage_idle_tail_uw": 0.2064,
+      "leakage_idle_tail_windows_uw": [
+       0.2121,
+       0.2008
+      ],
+      "reduced": {
+       "kind": "cone",
+       "keep_pins": [
+        "A_DOUT_0",
+        "A_DOUT_63"
+       ],
+       "mos": 2856,
+       "mos_whole": 44055,
+       "compared_bits": [
+        2
+       ],
+       "note": "energy and leakage are those of the kept transistors only"
+      },
+      "wall_clock": "3:07.45",
+      "peak_rss_mib": 94.9,
+      "wall_s_per_cycle": {
+       "mean": 31.7,
+       "max": 71.3,
+       "n": 5
+      }
+     }
+    ],
+    "netlists": {
+     "1p64x64_cone2_slow_dut/cone.json": {
+      "source": "runs/1p64x64_dut",
+      "keep_pins": [
+       "A_DOUT_0",
+       "A_DOUT_63"
+      ],
+      "mos_in": 44055,
+      "mos_out": 2856,
+      "components": 4710,
+      "components_kept": 388,
+      "largest_components": [
+       216,
+       216,
+       216,
+       216,
+       216
+      ],
+      "rail_nodes_through_resistors": 0,
+      "removed_driven_pins": 62,
+      "capacitors_out": 24657,
+      "couplings_to_removed_nodes_grounded": 51310,
+      "capacitors_dropped": 113315,
+      "resistors_out": 4753,
+      "gate_loads": {
+       "pass": 8742,
+       "on": 2482
+      },
+      "gate_load_nodes": 4227,
+      "gate_load_total_fF": 7584.942,
+      "gate_cap": "runs/1p64x64_gatecap_slow/gatecap.json",
+      "gate_cap_corner": "slow"
+     },
+     "1p64x64_cone2_typ_dut/cone.json": {
+      "source": "runs/1p64x64_dut",
+      "keep_pins": [
+       "A_DOUT_0",
+       "A_DOUT_63"
+      ],
+      "mos_in": 44055,
+      "mos_out": 2856,
+      "components": 4710,
+      "components_kept": 388,
+      "largest_components": [
+       216,
+       216,
+       216,
+       216,
+       216
+      ],
+      "rail_nodes_through_resistors": 0,
+      "removed_driven_pins": 62,
+      "capacitors_out": 24657,
+      "couplings_to_removed_nodes_grounded": 51310,
+      "capacitors_dropped": 113315,
+      "resistors_out": 4753,
+      "gate_loads": {
+       "pass": 8742,
+       "on": 2482
+      },
+      "gate_load_nodes": 4227,
+      "gate_load_total_fF": 7972.299,
+      "gate_cap": "runs/1p64x64_gatecap_typ/gatecap.json",
+      "gate_cap_corner": "typ"
+     },
+     "1p64x64_cone2_fast_dut/cone.json": {
+      "source": "runs/1p64x64_dut",
+      "keep_pins": [
+       "A_DOUT_0",
+       "A_DOUT_63"
+      ],
+      "mos_in": 44055,
+      "mos_out": 2856,
+      "components": 4710,
+      "components_kept": 388,
+      "largest_components": [
+       216,
+       216,
+       216,
+       216,
+       216
+      ],
+      "rail_nodes_through_resistors": 0,
+      "removed_driven_pins": 62,
+      "capacitors_out": 24657,
+      "couplings_to_removed_nodes_grounded": 51310,
+      "capacitors_dropped": 113315,
+      "resistors_out": 4753,
+      "gate_loads": {
+       "pass": 8742,
+       "on": 2482
+      },
+      "gate_load_nodes": 4227,
+      "gate_load_total_fF": 8395.596,
+      "gate_cap": "runs/1p64x64_gatecap_fast/gatecap.json",
+      "gate_cap_corner": "fast"
+     }
+    }
+   },
+   "prelayout0_cone4": {
+    "netlists": {
+     "1p64x64_prelayout0_cone4_slow_dut/cone.json": {
+      "source": "runs/1p64x64_dut_prelayout0",
+      "keep_pins": [
+       "A_DOUT_0",
+       "A_DOUT_21",
+       "A_DOUT_42",
+       "A_DOUT_63"
+      ],
+      "mos_in": 44055,
+      "mos_out": 4086,
+      "components": 4710,
+      "components_kept": 492,
+      "largest_components": [
+       216,
+       216,
+       216,
+       216,
+       216
+      ],
+      "rail_nodes_through_resistors": 0,
+      "removed_driven_pins": 60,
+      "capacitors_out": 29537,
+      "couplings_to_removed_nodes_grounded": 51392,
+      "capacitors_dropped": 109919,
+      "resistors_out": 5009,
+      "gate_loads": {
+       "pass": 8460,
+       "on": 2404
+      },
+      "gate_load_nodes": 4125,
+      "gate_load_total_fF": 5384.187,
+      "gate_cap": "runs/1p64x64_prelayout0_gatecap_slow/gatecap.json",
+      "gate_cap_corner": "slow"
+     }
+    }
+   },
+   "reduced_vs_whole": {
+    "1p64x64_trial_typ_T8_cone4_cone2": {
+     "ref": "runs/trial_typ_8ns",
+     "test": "runs/1p64x64_cone4_trial/T8",
+     "corner": "typ",
+     "period_ns": 8.0,
+     "compared_until_ns": 44.00000000000001,
+     "sampled_bits_compared": 16,
+     "sampled_bits_differing": 0,
+     "ref_pass": false,
+     "test_pass": false,
+     "ref_errors": [],
+     "test_errors": [],
+     "toggles_in_one_run_only": [],
+     "tcq": {
+      "n": 2,
+      "ref_max_ns": 3.3749,
+      "test_max_ns": 3.372,
+      "diff_mean_ps": -2.99,
+      "diff_min_ps": -2.99,
+      "diff_max_ps": -2.99,
+      "rel_diff_mean_pct": -0.089,
+      "rel_diff_worst_pct": -0.089,
+      "worst": {
+       "k": 3,
+       "port": 0,
+       "bit": 42,
+       "ref_ns": 3.3749,
+       "test_ns": 3.3719
+      }
+     },
+     "energy": {
+      "quantity": "energy_dyn_pj",
+      "kept_bits": [
+       4,
+       2
+      ],
+      "by_operation": {
+       "write": {
+        "n": 1,
+        "ref_mean_pj": 32.7073,
+        "extrapolated_mean_pj": 32.7399,
+        "error_pct": 0.1
+       },
+       "read": {
+        "n": 1,
+        "ref_mean_pj": 28.9031,
+        "extrapolated_mean_pj": 28.6231,
+        "error_pct": -0.97
+       }
+      }
+     },
+     "ref_wall_clock": "16:23.46",
+     "test_wall_clock": "4:26.47",
+     "ref_peak_rss_mib": 963.9,
+     "test_peak_rss_mib": 120.1
+    },
+    "1p64x64_typ_T8_energy_extrapolated": {
+     "a": "runs/1p64x64_cone2_typ/T8",
+     "b": "runs/1p64x64_cone4_typ/T8",
+     "corner": "typ",
+     "period_ns": 8.0,
+     "kept_bits": [
+      2,
+      4
+     ],
+     "bits": 64,
+     "quantity": "energy_dyn_pj",
+     "both_pass": true,
+     "energy_window_contains_access": true,
+     "whole_macro_energy_pj": {
+      "read": {
+       "n": 9,
+       "mean": 28.901,
+       "min": 25.612,
+       "max": 30.93
+      },
+      "write": {
+       "n": 5,
+       "mean": 37.306,
+       "min": 34.208,
+       "max": 39.45
+      },
+      "nop": {
+       "n": 1,
+       "mean": 1.061,
+       "min": 1.061,
+       "max": 1.061
+      },
+      "wthru": {
+       "n": 1,
+       "mean": 45.344,
+       "min": 45.344,
+       "max": 45.344
+      }
+     }
+    }
+   }
+  },
+  "RM_IHPSG13_2P_64x32_c2": {
+   "extraction": {
+    "tool": "magic flat extract + ext2spice (C to substrate and coupling, cthresh 0; no wire R)",
+    "wall_clock": "0:24.04",
+    "peak_rss_mib": 401.5
+   },
+   "device_count_vs_cdl": {
+    "cdl": {
+     "M:sg13_lv_nmos": 27052,
+     "M:sg13_lv_pmos": 14992,
+     "R:lvsres": 12714
+    },
+    "layout": {
+     "M:sg13_lv_nmos": 27052,
+     "M:sg13_lv_pmos": 14992,
+     "R:r_plain": 12714
+    },
+    "size_classes": 43,
+    "size_classes_differing": 0,
+    "total_width_um": {
+     "cdl": {
+      "sg13_lv_nmos": 15113.9,
+      "sg13_lv_pmos": 14765.08
+     },
+     "layout": {
+      "sg13_lv_nmos": 15113.9,
+      "sg13_lv_pmos": 14765.08
+     }
+    }
+   },
+   "netgen_lvs": "unverified: not run",
+   "area": {
+    "macro": "RM_IHPSG13_2P_64x32_c2",
+    "lef_size_um": [
+     702.83,
+     74.87
+    ],
+    "lef_area_um2": 52620.8821,
+    "bits": 2048,
+    "um2_per_bit": 25.6938,
+    "bits_per_um2": 0.03892,
+    "gds_bbox_um": [
+     0.0,
+     -0.225,
+     702.83,
+     74.87
+    ],
+    "gds_bbox_area_um2": 52779.01885,
+    "prboundary_189_4": {
+     "bbox_um": [
+      0.0,
+      0.0,
+      702.83,
+      74.87
+     ],
+     "area_um2": 52620.8821
+    },
+    "sram_marker_25_0": {
+     "bbox_um": [
+      0.0,
+      53.385,
+      702.83,
+      74.87
+     ],
+     "area_um2": 12303.57615
+    }
+   },
+   "liberty_vendor_reported": {
+    "slow": {
+     "tcq_rise_ns": 5.2446,
+     "tcq_fall_ns": 5.1298,
+     "leakage_uw": 0.2382893,
+     "area_um2": 52620.8821,
+     "min_pulse_width_ns": 0.4,
+     "clock_internal_power_pj": {
+      "!A_MEN & !A_WEN & !A_REN": 0.0,
+      "!A_MEN & A_WEN & !A_REN": 0.3989,
+      "A_MEN & A_WEN & !A_REN": 21.7214,
+      "A_MEN & A_WEN & A_REN": 24.3851,
+      "A_MEN & !A_WEN & A_REN": 17.0893,
+      "!A_MEN & !A_WEN & A_REN": 0.2951,
+      "!A_MEN & A_WEN & A_REN": 0.9866,
+      "A_MEN & !A_WEN & !A_REN": 0.0
+     }
+    },
+    "typ": {
+     "tcq_rise_ns": 3.1145,
+     "tcq_fall_ns": 3.0524,
+     "leakage_uw": 0.0398626,
+     "area_um2": 52620.8821,
+     "min_pulse_width_ns": 0.21,
+     "clock_internal_power_pj": {
+      "!A_MEN & !A_WEN & !A_REN": 0.0,
+      "!A_MEN & A_WEN & !A_REN": 0.9807,
+      "A_MEN & A_WEN & !A_REN": 26.4624,
+      "A_MEN & A_WEN & A_REN": 29.5662,
+      "A_MEN & !A_WEN & A_REN": 20.3627,
+      "!A_MEN & !A_WEN & A_REN": 0.2739,
+      "!A_MEN & A_WEN & A_REN": 1.2089,
+      "A_MEN & !A_WEN & !A_REN": 0.0
+     }
+    },
+    "fast": {
+     "tcq_rise_ns": 1.9078,
+     "tcq_fall_ns": 1.8724,
+     "leakage_uw": 0.11292669999999999,
+     "area_um2": 52620.8821,
+     "min_pulse_width_ns": 0.12,
+     "clock_internal_power_pj": {
+      "!A_MEN & !A_WEN & !A_REN": 0.0,
+      "!A_MEN & A_WEN & !A_REN": 0.6237,
+      "A_MEN & A_WEN & !A_REN": 33.3694,
+      "A_MEN & A_WEN & A_REN": 37.6442,
+      "A_MEN & !A_WEN & A_REN": 24.7144,
+      "!A_MEN & !A_WEN & A_REN": 0.4148,
+      "!A_MEN & A_WEN & A_REN": 1.5212,
+      "A_MEN & !A_WEN & !A_REN": 0.0
+     }
+    }
+   },
+   "whole_macro": {
+    "netlists": {
+     "2p64x32_dut/prep.json": {
+      "top": "RM_IHPSG13_2P_64x32_c2",
+      "mos_mode": "direct",
+      "pre_layout": 1,
+      "cmin_fF": 0.0,
+      "short_res_ohm": 0.0,
+      "mos_fingers": 42044,
+      "nmos_width_um": 15113.9,
+      "pmos_width_um": 14765.08,
+      "mos_size_classes": 43,
+      "capacitors_in": 521026,
+      "capacitors_zero_dropped": 239476,
+      "capacitors_out": 281550,
+      "couplings_grounded": 0,
+      "total_capacitance_fF": 29350.19,
+      "resistors_in": 12714,
+      "resistors_out": 12714,
+      "nodes": 38854,
+      "pins": 154
+     }
+    }
+   },
+   "cone4": {
+    "netlists": {
+     "2p64x32_cone4_slow_dut/cone.json": {
+      "source": "runs/2p64x32_dut",
+      "keep_pins": [
+       "A_DOUT_0",
+       "A_DOUT_10",
+       "A_DOUT_21",
+       "A_DOUT_31",
+       "B_DOUT_0",
+       "B_DOUT_10",
+       "B_DOUT_21",
+       "B_DOUT_31"
+      ],
+      "mos_in": 42044,
+      "mos_out": 7296,
+      "components": 5028,
+      "components_kept": 996,
+      "largest_components": [
+       368,
+       368,
+       368,
+       368,
+       368
+      ],
+      "rail_nodes_through_resistors": 0,
+      "removed_driven_pins": 56,
+      "capacitors_out": 51292,
+      "couplings_to_removed_nodes_grounded": 76218,
+      "capacitors_dropped": 99960,
+      "resistors_out": 5546,
+      "gate_loads": {
+       "pass": 7896,
+       "on": 2536
+      },
+      "gate_load_nodes": 3962,
+      "gate_load_total_fF": 7131.979,
+      "gate_cap": "runs/2p64x32_gatecap_slow/gatecap.json",
+      "gate_cap_corner": "slow"
+     },
+     "2p64x32_cone4_typ_dut/cone.json": {
+      "source": "runs/2p64x32_dut",
+      "keep_pins": [
+       "A_DOUT_0",
+       "A_DOUT_10",
+       "A_DOUT_21",
+       "A_DOUT_31",
+       "B_DOUT_0",
+       "B_DOUT_10",
+       "B_DOUT_21",
+       "B_DOUT_31"
+      ],
+      "mos_in": 42044,
+      "mos_out": 7296,
+      "components": 5028,
+      "components_kept": 996,
+      "largest_components": [
+       368,
+       368,
+       368,
+       368,
+       368
+      ],
+      "rail_nodes_through_resistors": 0,
+      "removed_driven_pins": 56,
+      "capacitors_out": 51292,
+      "couplings_to_removed_nodes_grounded": 76218,
+      "capacitors_dropped": 99960,
+      "resistors_out": 5546,
+      "gate_loads": {
+       "pass": 7896,
+       "on": 2536
+      },
+      "gate_load_nodes": 3962,
+      "gate_load_total_fF": 7499.588,
+      "gate_cap": "runs/2p64x32_gatecap_typ/gatecap.json",
+      "gate_cap_corner": "typ"
+     },
+     "2p64x32_cone4_fast_dut/cone.json": {
+      "source": "runs/2p64x32_dut",
+      "keep_pins": [
+       "A_DOUT_0",
+       "A_DOUT_10",
+       "A_DOUT_21",
+       "A_DOUT_31",
+       "B_DOUT_0",
+       "B_DOUT_10",
+       "B_DOUT_21",
+       "B_DOUT_31"
+      ],
+      "mos_in": 42044,
+      "mos_out": 7296,
+      "components": 5028,
+      "components_kept": 996,
+      "largest_components": [
+       368,
+       368,
+       368,
+       368,
+       368
+      ],
+      "rail_nodes_through_resistors": 0,
+      "removed_driven_pins": 56,
+      "capacitors_out": 51292,
+      "couplings_to_removed_nodes_grounded": 76218,
+      "capacitors_dropped": 99960,
+      "resistors_out": 5546,
+      "gate_loads": {
+       "pass": 7896,
+       "on": 2536
+      },
+      "gate_load_nodes": 3962,
+      "gate_load_total_fF": 7903.41,
+      "gate_cap": "runs/2p64x32_gatecap_fast/gatecap.json",
+      "gate_cap_corner": "fast"
+     }
+    }
+   },
+   "cone2": {
+    "netlists": {
+     "2p64x32_cone2_slow_dut/cone.json": {
+      "source": "runs/2p64x32_dut",
+      "keep_pins": [
+       "A_DOUT_0",
+       "A_DOUT_31",
+       "B_DOUT_0",
+       "B_DOUT_31"
+      ],
+      "mos_in": 42044,
+      "mos_out": 5084,
+      "components": 5028,
+      "components_kept": 784,
+      "largest_components": [
+       368,
+       368,
+       368,
+       368,
+       368
+      ],
+      "rail_nodes_through_resistors": 0,
+      "removed_driven_pins": 60,
+      "capacitors_out": 41053,
+      "couplings_to_removed_nodes_grounded": 77892,
+      "capacitors_dropped": 106275,
+      "resistors_out": 5034,
+      "gate_loads": {
+       "pass": 8460,
+       "on": 2708
+      },
+      "gate_load_nodes": 4166,
+      "gate_load_total_fF": 7637.021,
+      "gate_cap": "runs/2p64x32_gatecap_slow/gatecap.json",
+      "gate_cap_corner": "slow"
+     },
+     "2p64x32_cone2_typ_dut/cone.json": {
+      "source": "runs/2p64x32_dut",
+      "keep_pins": [
+       "A_DOUT_0",
+       "A_DOUT_31",
+       "B_DOUT_0",
+       "B_DOUT_31"
+      ],
+      "mos_in": 42044,
+      "mos_out": 5084,
+      "components": 5028,
+      "components_kept": 784,
+      "largest_components": [
+       368,
+       368,
+       368,
+       368,
+       368
+      ],
+      "rail_nodes_through_resistors": 0,
+      "removed_driven_pins": 60,
+      "capacitors_out": 41053,
+      "couplings_to_removed_nodes_grounded": 77892,
+      "capacitors_dropped": 106275,
+      "resistors_out": 5034,
+      "gate_loads": {
+       "pass": 8460,
+       "on": 2708
+      },
+      "gate_load_nodes": 4166,
+      "gate_load_total_fF": 8030.581,
+      "gate_cap": "runs/2p64x32_gatecap_typ/gatecap.json",
+      "gate_cap_corner": "typ"
+     },
+     "2p64x32_cone2_fast_dut/cone.json": {
+      "source": "runs/2p64x32_dut",
+      "keep_pins": [
+       "A_DOUT_0",
+       "A_DOUT_31",
+       "B_DOUT_0",
+       "B_DOUT_31"
+      ],
+      "mos_in": 42044,
+      "mos_out": 5084,
+      "components": 5028,
+      "components_kept": 784,
+      "largest_components": [
+       368,
+       368,
+       368,
+       368,
+       368
+      ],
+      "rail_nodes_through_resistors": 0,
+      "removed_driven_pins": 60,
+      "capacitors_out": 41053,
+      "couplings_to_removed_nodes_grounded": 77892,
+      "capacitors_dropped": 106275,
+      "resistors_out": 5034,
+      "gate_loads": {
+       "pass": 8460,
+       "on": 2708
+      },
+      "gate_load_nodes": 4166,
+      "gate_load_total_fF": 8462.901,
+      "gate_cap": "runs/2p64x32_gatecap_fast/gatecap.json",
+      "gate_cap_corner": "fast"
+     }
+    }
+   }
+  },
+  "RM_IHPSG13_1P_8192x32_c4": {
+   "area": {
+    "macro": "RM_IHPSG13_1P_8192x32_c4",
+    "lef_size_um": [
+     1520.16,
+     618.3
+    ],
+    "lef_area_um2": 939914.928,
+    "bits": 262144,
+    "um2_per_bit": 3.5855,
+    "bits_per_um2": 0.2789,
+    "gds_bbox_um": [
+     0.0,
+     -0.225,
+     1520.16,
+     618.3000000000001
+    ],
+    "gds_bbox_area_um2": 940256.9640000002,
+    "prboundary_189_4": {
+     "bbox_um": [
+      0.0,
+      0.0,
+      1520.16,
+      618.3000000000001
+     ],
+     "area_um2": 939914.9280000001
+    },
+    "sram_marker_25_0": {
+     "bbox_um": [
+      0.0,
+      37.04,
+      1520.16,
+      618.3000000000001
+     ],
+     "area_um2": 840013.7016
+    }
+   },
+   "cdl_device_count": {
+    "M:sg13_lv_nmos": 1076500,
+    "M:sg13_lv_pmos": 553371,
+    "R:lvsres": 786693
+   },
+   "extraction": "unverified: not run (needs the host scale lock, estimated 13-16 GiB)",
+   "simulation": "unverified: not run"
+  }
+ },
+ "bitcell_mismatch_monte_carlo": {
+  "slow": {
+   "corner": "slow",
+   "vdd": 1.08,
+   "temp": 125.0,
+   "cbl_ff": 20.0,
+   "snm_read_nom_mv": {
+    "n": 1,
+    "mean": 191.45,
+    "sigma": null,
+    "min": 191.45,
+    "max": 191.45,
+    "fails": 0
+   },
+   "snm_hold_nom_mv": {
+    "n": 1,
+    "mean": 441.95,
+    "sigma": null,
+    "min": 441.95,
+    "max": 441.95,
+    "fails": 0
+   },
+   "rw_nom": {
+    "n": 1,
+    "read_disturb_fails": 0,
+    "write_fails": 0,
+    "read_bump_mv": {
+     "mean": 156.48,
+     "max": 156.48
+    },
+    "bitline_diff_mv_100ps_after_wl": {
+     "mean": 142.37,
+     "min": 142.37,
+     "sigma": null
+    },
+    "time_to_100mv_bitline_diff_ps": {
+     "mean": 72.93,
+     "max": 72.93,
+     "sigma": null
+    },
+    "write_time_ps": {
+     "mean": 63.18,
+     "max": 63.18
+    }
+   },
+   "snm_read_mc_mv": {
+    "n": 50,
+    "mean": 180.19,
+    "sigma": 8.96,
+    "min": 163.6,
+    "max": 200.2,
+    "fails": 0
+   },
+   "snm_hold_mc_mv": {
+    "n": 50,
+    "mean": 434.08,
+    "sigma": 6.81,
+    "min": 419.17,
+    "max": 449.33,
+    "fails": 0
+   },
+   "rw_mc": {
+    "n": 50,
+    "read_disturb_fails": 0,
+    "write_fails": 0,
+    "read_bump_mv": {
+     "mean": 154.56,
+     "max": 178.8
+    },
+    "bitline_diff_mv_100ps_after_wl": {
+     "mean": 140.02,
+     "min": 127.0,
+     "sigma": 7.32
+    },
+    "time_to_100mv_bitline_diff_ps": {
+     "mean": 74.18,
+     "max": 81.08,
+     "sigma": 3.42
+    },
+    "write_time_ps": {
+     "mean": 63.43,
+     "max": 69.3
+    }
+   }
+  },
+  "typ": {
+   "corner": "typ",
+   "vdd": 1.2,
+   "temp": 25.0,
+   "cbl_ff": 20.0,
+   "snm_read_nom_mv": {
+    "n": 1,
+    "mean": 213.86,
+    "sigma": null,
+    "min": 213.86,
+    "max": 213.86,
+    "fails": 0
+   },
+   "snm_hold_nom_mv": {
+    "n": 1,
+    "mean": 486.46,
+    "sigma": null,
+    "min": 486.46,
+    "max": 486.46,
+    "fails": 0
+   },
+   "rw_nom": {
+    "n": 1,
+    "read_disturb_fails": 0,
+    "write_fails": 0,
+    "read_bump_mv": {
+     "mean": 185.43,
+     "max": 185.43
+    },
+    "bitline_diff_mv_100ps_after_wl": {
+     "mean": 263.93,
+     "min": 263.93,
+     "sigma": null
+    },
+    "time_to_100mv_bitline_diff_ps": {
+     "mean": 44.09,
+     "max": 44.09,
+     "sigma": null
+    },
+    "write_time_ps": {
+     "mean": 45.02,
+     "max": 45.02
+    }
+   },
+   "snm_read_mc_mv": {
+    "n": 50,
+    "mean": 202.6,
+    "sigma": 8.88,
+    "min": 187.1,
+    "max": 221.72,
+    "fails": 0
+   },
+   "snm_hold_mc_mv": {
+    "n": 50,
+    "mean": 477.88,
+    "sigma": 7.25,
+    "min": 464.44,
+    "max": 497.31,
+    "fails": 0
+   },
+   "rw_mc": {
+    "n": 50,
+    "read_disturb_fails": 0,
+    "write_fails": 0,
+    "read_bump_mv": {
+     "mean": 183.3,
+     "max": 206.85
+    },
+    "bitline_diff_mv_100ps_after_wl": {
+     "mean": 260.3,
+     "min": 240.83,
+     "sigma": 11.33
+    },
+    "time_to_100mv_bitline_diff_ps": {
+     "mean": 44.68,
+     "max": 48.25,
+     "sigma": 1.69
+    },
+    "write_time_ps": {
+     "mean": 45.18,
+     "max": 48.9
+    }
+   }
+  },
+  "fast": {
+   "corner": "fast",
+   "vdd": 1.32,
+   "temp": -55.0,
+   "cbl_ff": 20.0,
+   "snm_read_nom_mv": {
+    "n": 1,
+    "mean": 228.42,
+    "sigma": null,
+    "min": 228.42,
+    "max": 228.42,
+    "fails": 0
+   },
+   "snm_hold_nom_mv": {
+    "n": 1,
+    "mean": 515.08,
+    "sigma": null,
+    "min": 515.08,
+    "max": 515.08,
+    "fails": 0
+   },
+   "rw_nom": {
+    "n": 1,
+    "read_disturb_fails": 0,
+    "write_fails": 0,
+    "read_bump_mv": {
+     "mean": 225.79,
+     "max": 225.79
+    },
+    "bitline_diff_mv_100ps_after_wl": {
+     "mean": 433.41,
+     "min": 433.41,
+     "sigma": null
+    },
+    "time_to_100mv_bitline_diff_ps": {
+     "mean": 30.7,
+     "max": 30.7,
+     "sigma": null
+    },
+    "write_time_ps": {
+     "mean": 35.54,
+     "max": 35.54
+    }
+   },
+   "snm_read_mc_mv": {
+    "n": 50,
+    "mean": 217.12,
+    "sigma": 9.02,
+    "min": 200.57,
+    "max": 235.86,
+    "fails": 0
+   },
+   "snm_hold_mc_mv": {
+    "n": 50,
+    "mean": 505.66,
+    "sigma": 7.91,
+    "min": 491.91,
+    "max": 526.26,
+    "fails": 0
+   },
+   "rw_mc": {
+    "n": 50,
+    "read_disturb_fails": 0,
+    "write_fails": 0,
+    "read_bump_mv": {
+     "mean": 223.46,
+     "max": 246.68
+    },
+    "bitline_diff_mv_100ps_after_wl": {
+     "mean": 428.56,
+     "min": 402.24,
+     "sigma": 15.44
+    },
+    "time_to_100mv_bitline_diff_ps": {
+     "mean": 31.03,
+     "max": 33.24,
+     "sigma": 1.01
+    },
+    "write_time_ps": {
+     "mean": 35.57,
+     "max": 37.2
+    }
+   }
+  }
+ },
+ "whole_macro_trial_typ_8ns": {
+  "run": "runs/trial_typ_8ns",
+  "corner": "typ",
+  "period_ns": 8.0,
+  "completed": true,
+  "pass": true,
+  "functional_pass": true,
+  "errors": [],
+  "cycles_checked": 4,
+  "reads_checked": 1,
+  "internal_check": {
+   "bitcell_pairs": 4096,
+   "not_at_rails": 0,
+   "flipped": 32,
+   "predicted_flips": null,
+   "ok": null,
+   "status": "unverified: flip count not predictable (a written word was not read first)"
+  },
+  "verilog_oracle": {
+   "simulator": "iverilog",
+   "cycles_compared": 4,
+   "known_bits_compared": 64,
+   "mismatching_cycles": [],
+   "ok": true
+  },
+  "tcq_fall_ns": {
+   "max": 3.3749,
+   "min": 3.3747,
+   "n": 32
+  },
+  "liberty_tcq_ns": 3.0892,
+  "reads_settled_at_liberty_tcq": "0 of 1",
+  "energy_pj": {
+   "write": {
+    "n": 1,
+    "mean": 32.7073,
+    "min": 32.7073,
+    "max": 32.7073
+   },
+   "read": {
+    "n": 1,
+    "mean": 28.9031,
+    "min": 28.9031,
+    "max": 28.9031
+   }
+  },
+  "energy_minus_leakage": true,
+  "energy_window_contains_access": true,
+  "leakage_idle_tail_uw": 1.6595,
+  "leakage_idle_tail_windows_uw": [
+   1.6847,
+   1.6344
+  ],
+  "wall_clock": "16:23.46",
+  "peak_rss_mib": 963.9,
+  "wall_s_per_cycle": {
+   "mean": 203.2,
+   "max": 306.5,
+   "n": 4
+  },
+  "leakage_dc_operating_point": {
+   "status": "unverified: operating point did not print currents (see leak.log)"
+  }
+ },
+ "method": {
+  "extraction": "magic 8.3.685: gds read, flatten top cell, extract all, ext2spice (default mode, format ngspice, cthresh 0, rthresh infinite, merge none). Parasitics: node-to-substrate C and node-to-node coupling C. No wire resistance (only the lvsres marker resistors of the layout, 0.264 ohm each). scripts/extract_magic.sh",
+  "netlist_preparation": "scripts/prep_netlist.py: pins from the .ext port lines, one OSDI PSP103 instance per extracted finger (w l as ad ps pd from the layout), one .model card per (type,w,l) generated from the PDK sg13g2_moslv_parm.lib with pre_layout=1; zero-valued coupling lines dropped; output sorted (deterministic).",
+  "corners": "cornerMOSlv.lib mos_ss 1.08 V 125 C / mos_tt 1.20 V 25 C / mos_ff 1.32 V -55 C",
+  "testbench": "scripts/sram_tb.py: ideal supplies; ideal PWL inputs, 50 ps full-swing ramps; clock 50 % duty; inputs change T/4 before the rising edge and are held one period; 5 fF on every output; outputs sampled at the next rising edge (50 % point) against VDD/2; clock-to-output 50 % to 50 % for every toggling bit (last crossing). Start: transient UIC, every cross-coupled inverter pair initialised (first node 0, second VDD), two idle clock cycles first.",
+  "stimulus_single_port": "18 cycles: 2 idle; read words 0, 63, 21 (power-up content); write 0<-AAAA.., 63<-5555.., 21<-random; read 0, 63, 21; masked write to 0 (mask 00FF.., data 5555..) and read; write 63<-AAAA.. (every cell flips) and read; cycle with MEN=0, WEN=1 on word 21 and read 21; write-through on word 0.",
+  "checks": "(1) Python reference model at the pins, (2) the macro's own Verilog model run in Icarus Verilog on the same stimulus (scripts/verilog_oracle.py), (3) internal: every bit-cell pair at the rails at the end and the number of pairs that changed state equals the number predicted from the pins (covers words never addressed).",
+  "cycle_time": "shortest clock period at which every sampled output of the stimulus is correct; an output that has not reached its value at the next rising edge is an error, so the result is never below clock-to-output.",
+  "energy": "VDD times the integral of all supply currents (VDD, VDDARRAY, tie-high) over one period starting 3T/8 before the rising edge, minus idle power times T. Input-source current not counted.",
+  "leakage": "two numbers: mean supply power over the last 40 % of a 20 ns idle tail (not settled), and a DC operating point with every internal node preset (.nodeset) from the final transient state (scripts/sram_tb.py leak).",
+  "simulator_options": "ngspice 47 batch, KLU, OSDI psp103; reltol 1e-3, abstol 1e-12, vntol 1e-6, chgtol 1e-17 (ngspice default 1e-14 gives +21 % delay on a 40-inverter chain), method trap, max step 200 ps, single thread per run.",
+  "reduced_netlist": "scripts/cone_netlist.py: channel-connected components; keep the fan-in cone of chosen output pins; a removed transistor whose gate is on a kept node becomes a linear capacitor (scripts/gate_cap.py, measured per size and corner); couplings to removed nodes are grounded. Energy of the whole macro by linear extrapolation in the number of kept bits from two reduced runs (scripts/compare_runs.py)."
+ },
+ "pins_tied": {
+  "A_DLY (and B_DLY)": "VDD (datasheet: recommended setting, tie to 1)",
+  "all *_BIST_* pins": "VSS",
+  "SUB (magic substrate node, separate because of the DigiBnd marker)": "VSS"
+ },
+ "deviations": [
+  "No wire resistance in the extracted netlist (magic extresist not used); word-line and bit-line RC delay is missing.",
+  "MOS model flag pre_layout=1 (PDK default) is kept although the netlist carries extracted capacitance: inverter FO1 delay tt 28.6 ps with it, 22.1 ps with pre_layout=0, schematic 25.4 ps (runs/inv1_sim). Gate-delay uncertainty about +-13 %.",
+  "Ideal supplies and ideal input sources; no package or grid IR drop.",
+  "Start with UIC from an imposed state, not from a DC operating point.",
+  "Capture at the next rising edge with zero set-up requirement of the capturing flop.",
+  "Reduced (cone) netlists: coupling from removed aggressors lost, removed gate loads linear, supply current of removed parts missing (extrapolated), leakage not available.",
+  "Leakage of the open PSP model cards is about one order of magnitude above the vendor Liberty value (device Ioff in runs/ioff); treat SPICE leakage as model-limited."
+ ],
+ "pitfalls": [
+  "magic ext2spice with 'subcircuit top on' (also set by 'ext2spice lvs') moves node-to-substrate capacitance between port nodes: use the default output and wrap the subcircuit afterwards.",
+  "magic prints couplings below its output resolution as 0: 44 % of the C lines of the 64x64 macro; drop them (KLU factor time 3x lower).",
+  "ngspice default chgtol=1e-14 C switches off time-step control on fF nodes.",
+  "The PDK MOS wrapper subcircuit creates private model cards per instance: direct OSDI instances with one card per size are equal to 0.001 ps on an inverter and parse much faster.",
+  "ngspice batch mode gives no progress: stop/resume at every clock edge with a wall-clock stamp and 'write tb.raw'. A 'resume' after the run has ended starts an empty run and wrnodev then records t=0 (fixed in sram_tb.py; the whole-macro slow-corner runs started before the fix have no valid final state).",
+  ".nodeset/.ic on a top-level node that only sees a voltage source aborts ngspice with KLU ('needed element doesn't exist').",
+  "On this hybrid CPU under load a single-thread ngspice run of the whole 64x64 macro slows from about 5 min to 10-20 min per access cycle.",
+  "Both array halves (two 16x128 matrices) raise a word line on every access; at the slow corner the word-line pulse sits 3.4 to 5.4 ns after the clock edge (A_DLY=1)."
+ ]
+}

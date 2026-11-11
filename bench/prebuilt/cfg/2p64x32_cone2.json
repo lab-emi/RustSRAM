@@ -1,0 +1,53 @@
+{
+ "name": "RM_IHPSG13_2P_64x32_c2",
+ "dut": "../runs/2p64x32_cone2_{corner}_dut",
+ "words": 64,
+ "bits": 32,
+ "mux": 2,
+ "ports": [
+  {
+   "clk": "A_CLK",
+   "men": "A_MEN",
+   "wen": "A_WEN",
+   "ren": "A_REN",
+   "addr": "A_ADDR_{i}",
+   "din": "A_DIN_{i}",
+   "dout": "A_DOUT_{i}"
+  },
+  {
+   "clk": "B_CLK",
+   "men": "B_MEN",
+   "wen": "B_WEN",
+   "ren": "B_REN",
+   "addr": "B_ADDR_{i}",
+   "din": "B_DIN_{i}",
+   "dout": "B_DOUT_{i}"
+  }
+ ],
+ "tie_high": [
+  "A_DLY",
+  "B_DLY"
+ ],
+ "supplies": [
+  "VDD",
+  "VDDARRAY"
+ ],
+ "grounds": [
+  "VSS",
+  "SUB"
+ ],
+ "liberty": {
+  "slow": "../runs/liberty/2p64x32_slow_1p08V_125C.json",
+  "typ": "../runs/liberty/2p64x32_typ_1p20V_25C.json",
+  "fast": "../runs/liberty/2p64x32_fast_1p32V_m55C.json"
+ },
+ "verilog": {
+  "files": [
+   "~/pdks/ihp-open-pdk/ihp-sg13g2/libs.ref/sg13g2_sram/verilog/RM_IHPSG13_2P_64x32_c2.v",
+   "~/pdks/ihp-open-pdk/ihp-sg13g2/libs.ref/sg13g2_sram/verilog/RM_IHPSG13_2P_core_behavioral_ideal.v"
+  ],
+  "defines": [
+   "FUNCTIONAL"
+  ]
+ }
+}

@@ -5,3 +5,6 @@
 .DS_Store
 __pycache__/
 *.py[cod]
+
+# Run directories of the prebuilt-macro baseline (netlists and waveforms, gigabytes).
+/bench/prebuilt/runs/

@@ -1,0 +1,39 @@
+{
+ "method": {
+  "extraction": "magic 8.3.685: gds read, flatten top cell, extract all, ext2spice (default mode, format ngspice, cthresh 0, rthresh infinite, merge none). Parasitics: node-to-substrate C and node-to-node coupling C. No wire resistance (only the lvsres marker resistors of the layout, 0.264 ohm each). scripts/extract_magic.sh",
+  "netlist_preparation": "scripts/prep_netlist.py: pins from the .ext port lines, one OSDI PSP103 instance per extracted finger (w l as ad ps pd from the layout), one .model card per (type,w,l) generated from the PDK sg13g2_moslv_parm.lib with pre_layout=1; zero-valued coupling lines dropped; output sorted (deterministic).",
+  "corners": "cornerMOSlv.lib mos_ss 1.08 V 125 C / mos_tt 1.20 V 25 C / mos_ff 1.32 V -55 C",
+  "testbench": "scripts/sram_tb.py: ideal supplies; ideal PWL inputs, 50 ps full-swing ramps; clock 50 % duty; inputs change T/4 before the rising edge and are held one period; 5 fF on every output; outputs sampled at the next rising edge (50 % point) against VDD/2; clock-to-output 50 % to 50 % for every toggling bit (last crossing). Start: transient UIC, every cross-coupled inverter pair initialised (first node 0, second VDD), two idle clock cycles first.",
+  "stimulus_single_port": "18 cycles: 2 idle; read words 0, 63, 21 (power-up content); write 0<-AAAA.., 63<-5555.., 21<-random; read 0, 63, 21; masked write to 0 (mask 00FF.., data 5555..) and read; write 63<-AAAA.. (every cell flips) and read; cycle with MEN=0, WEN=1 on word 21 and read 21; write-through on word 0.",
+  "checks": "(1) Python reference model at the pins, (2) the macro's own Verilog model run in Icarus Verilog on the same stimulus (scripts/verilog_oracle.py), (3) internal: every bit-cell pair at the rails at the end and the number of pairs that changed state equals the number predicted from the pins (covers words never addressed).",
+  "cycle_time": "shortest clock period at which every sampled output of the stimulus is correct; an output that has not reached its value at the next rising edge is an error, so the result is never below clock-to-output.",
+  "energy": "VDD times the integral of all supply currents (VDD, VDDARRAY, tie-high) over one period starting 3T/8 before the rising edge, minus idle power times T. Input-source current not counted.",
+  "leakage": "two numbers: mean supply power over the last 40 % of a 20 ns idle tail (not settled), and a DC operating point with every internal node preset (.nodeset) from the final transient state (scripts/sram_tb.py leak).",
+  "simulator_options": "ngspice 47 batch, KLU, OSDI psp103; reltol 1e-3, abstol 1e-12, vntol 1e-6, chgtol 1e-17 (ngspice default 1e-14 gives +21 % delay on a 40-inverter chain), method trap, max step 200 ps, single thread per run.",
+  "reduced_netlist": "scripts/cone_netlist.py: channel-connected components; keep the fan-in cone of chosen output pins; a removed transistor whose gate is on a kept node becomes a linear capacitor (scripts/gate_cap.py, measured per size and corner); couplings to removed nodes are grounded. Energy of the whole macro by linear extrapolation in the number of kept bits from two reduced runs (scripts/compare_runs.py)."
+ },
+ "pins_tied": {
+  "A_DLY (and B_DLY)": "VDD (datasheet: recommended setting, tie to 1)",
+  "all *_BIST_* pins": "VSS",
+  "SUB (magic substrate node, separate because of the DigiBnd marker)": "VSS"
+ },
+ "deviations": [
+  "No wire resistance in the extracted netlist (magic extresist not used); word-line and bit-line RC delay is missing.",
+  "MOS model flag pre_layout=1 (PDK default) is kept although the netlist carries extracted capacitance: inverter FO1 delay tt 28.6 ps with it, 22.1 ps with pre_layout=0, schematic 25.4 ps (runs/inv1_sim). Gate-delay uncertainty about +-13 %.",
+  "Ideal supplies and ideal input sources; no package or grid IR drop.",
+  "Start with UIC from an imposed state, not from a DC operating point.",
+  "Capture at the next rising edge with zero set-up requirement of the capturing flop.",
+  "Reduced (cone) netlists: coupling from removed aggressors lost, removed gate loads linear, supply current of removed parts missing (extrapolated), leakage not available.",
+  "Leakage of the open PSP model cards is about one order of magnitude above the vendor Liberty value (device Ioff in runs/ioff); treat SPICE leakage as model-limited."
+ ],
+ "pitfalls": [
+  "magic ext2spice with 'subcircuit top on' (also set by 'ext2spice lvs') moves node-to-substrate capacitance between port nodes: use the default output and wrap the subcircuit afterwards.",
+  "magic prints couplings below its output resolution as 0: 44 % of the C lines of the 64x64 macro; drop them (KLU factor time 3x lower).",
+  "ngspice default chgtol=1e-14 C switches off time-step control on fF nodes.",
+  "The PDK MOS wrapper subcircuit creates private model cards per instance: direct OSDI instances with one card per size are equal to 0.001 ps on an inverter and parse much faster.",
+  "ngspice batch mode gives no progress: stop/resume at every clock edge with a wall-clock stamp and 'write tb.raw'. A 'resume' after the run has ended starts an empty run and wrnodev then records t=0 (fixed in sram_tb.py; the whole-macro slow-corner runs started before the fix have no valid final state).",
+  ".nodeset/.ic on a top-level node that only sees a voltage source aborts ngspice with KLU ('needed element doesn't exist').",
+  "On this hybrid CPU under load a single-thread ngspice run of the whole 64x64 macro slows from about 5 min to 10-20 min per access cycle.",
+  "Both array halves (two 16x128 matrices) raise a word line on every access; at the slow corner the word-line pulse sits 3.4 to 5.4 ns after the clock edge (A_DLY=1)."
+ ]
+}
