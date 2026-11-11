@@ -885,8 +885,19 @@ fn build(
             .ok_or_else(|| {
                 GenError::Internal("an array in the floorplan but not in the netlist".into())
             })?;
+        // The layout cell of the array must not carry the name of the array's subcircuit.
+        // LVS compares circuits of the same name on their own, and an array of identical
+        // cells has no feature by which its pins could be told apart: the comparison of
+        // 544 cells did not end in 12 minutes. Under another name the array is flattened
+        // into the macro on both sides, where the periphery identifies every bitline and
+        // word line, and the same comparison takes seconds.
         let id = kit
-            .add_array(tech, &mut layout, &block.cell, &array.geometry)
+            .add_array(
+                tech,
+                &mut layout,
+                &format!("{}_tiles", block.cell),
+                &array.geometry,
+            )
             .map_err(|e| GenError::Cells(e.to_string()))?;
         top.place(id, Trans::shift(array.origin.x, array.origin.y));
     }
