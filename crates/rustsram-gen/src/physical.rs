@@ -16,14 +16,15 @@
 
 use std::collections::BTreeMap;
 
-use rustsram_cells::{Cell, CellId, LeafLibrary, Library};
-use rustsram_tech::{Dbu, Dir, GdsLayer, Point, Rect, Tech};
+use rustsram_cells::{Cell, CellId, KitLibrary, LeafLibrary, Library};
+use rustsram_tech::{Dbu, Dir, GdsLayer, Point, Rect, Tech, Trans};
 
 use crate::GenError;
 use crate::access::{Access, PinLayerIndex, instance_trans};
-use crate::netlist::{Design, NetId, PinHint, PortDir, PortKind};
-use crate::place::{Floorplan, place};
+use crate::netlist::{BlockKind, Design, NetId, PinHint, PortDir, PortKind};
+use crate::place::{Floorplan, place, place_sram};
 use crate::regfile::{PlanColumn, Regfile};
+use crate::sram::Sram;
 use crate::route::{NetRoute, NetTask, RouteGrid, RouteOptions, RouteStats, Router, Terminal};
 
 /// Choices of the physical implementation.
@@ -189,19 +190,57 @@ impl Draw {
 /// fit, one more layer is added, up to `opts.max_layers`; the number used is in the
 /// statistics, and the LEF blocks only the layers that carry metal.
 pub fn implement(rf: Regfile, tech: &Tech, cells: &LeafLibrary, opts: &PhysicalOptions) -> Result<Macro, GenError> {
+    escalate(tech, opts, |options| {
+        let mut rf = rf.clone();
+        let fp = place(&mut rf, tech, cells)?;
+        build(rf.design, fp, tech, cells, None, options)
+    })
+}
+
+/// Builds the macro of an SRAM: the array of kit blocks with the standard-cell periphery
+/// placed around it, power, pins, routing and layout. Layers are added as in [`implement`].
+pub fn implement_sram(sram: Sram, tech: &Tech, cells: &LeafLibrary, kit: &KitLibrary, opts: &PhysicalOptions) -> Result<Macro, GenError> {
+    escalate(tech, opts, |options| {
+        let mut sram = sram.clone();
+        let fp = place_sram(&mut sram, tech, cells)?;
+        build(sram.design, fp, tech, cells, Some(kit), options)
+    })
+}
+
+fn escalate(tech: &Tech, opts: &PhysicalOptions, mut attempt: impl FnMut(&PhysicalOptions) -> Result<Macro, GenError>) -> Result<Macro, GenError> {
     let most = opts.max_layers.max(opts.route.layers).min(tech.routing.len().saturating_sub(1) as u32);
     let mut options = *opts;
     loop {
-        match implement_with(rf.clone(), tech, cells, &options) {
+        match attempt(&options) {
             Err(GenError::Route(_)) if options.route.layers < most => options.route.layers += 1,
             other => return other,
         }
     }
 }
 
-fn implement_with(mut rf: Regfile, tech: &Tech, cells: &LeafLibrary, opts: &PhysicalOptions) -> Result<Macro, GenError> {
-    let fp = place(&mut rf, tech, cells)?;
-    let design = rf.design;
+/// A power stripe: one vertical track of the third layer with a stack of cuts down to every
+/// rail of its supply.
+#[derive(Clone, Copy, Debug)]
+struct Stripe {
+    ix: u32,
+    ground: bool,
+    /// The stripe serves the rails at the bottom of rows `0..=top_row`.
+    top_row: u32,
+    /// Its last node.
+    iy_top: u32,
+}
+
+/// The connection of one pin of the array to the routing grid: two nodes that belong to
+/// the net, and the metal from them to the pin.
+#[derive(Clone, Debug)]
+struct Adapter {
+    net: u32,
+    nodes: [(u32, u32, u32); 2],
+    /// Shapes as `(index of the routing layer in the technology, rectangle)`.
+    shapes: Vec<(usize, Rect)>,
+}
+
+fn build(design: Design, fp: Floorplan, tech: &Tech, cells: &LeafLibrary, kit: Option<&KitLibrary>, opts: &PhysicalOptions) -> Result<Macro, GenError> {
     let (px, py) = (tech.grid.pitch_x, tech.grid.pitch_y);
     if tech.grid.offset_x != 0 || tech.grid.offset_y != 0 {
         return Err(GenError::Tech("a routing grid with an offset is not supported".into()));
@@ -222,40 +261,141 @@ fn implement_with(mut rf: Regfile, tech: &Tech, cells: &LeafLibrary, opts: &Phys
     let site0 = (fp.origin_x / px) as u32;
 
     // ---- power stripes ------------------------------------------------------------------
-    // A stripe is one vertical track of the third layer over the whole row area, with a
-    // stack of cuts down to every rail of its supply.
-    let pairs = (fp.sites / opts.stripe_pitch.max(4)).max(1);
-    let mut supply = [NetRoute { net: design.vss.0, ..Default::default() }, NetRoute { net: design.vdd.0, ..Default::default() }];
-    let mut stripes: Vec<(u32, bool)> = Vec::new();
-    for k in 0..pairs {
-        let ix = site0 + ((2 * k + 1) * fp.sites) / (2 * pairs);
-        let ix = ix.clamp(1, grid.nx - 3);
-        stripes.push((ix, true));
-        stripes.push((ix + 1, false));
-    }
+    // Stripes over the rows that are as tall as the macro, and one under every supply strap
+    // of an array, from the bottom rail up into the strap.
     let top_rail = rail0 + fp.rows * rows_per_track;
-    for &(ix, ground) in &stripes {
-        let s = &mut supply[usize::from(!ground)];
-        for iy in rail0..=top_rail {
-            router.claim(2, ix, iy, s.net)?;
-            s.nodes.push(grid.id(2, ix, iy));
+    let pairs = (fp.upper_sites / opts.stripe_pitch.max(4)).max(1);
+    let mut stripes: Vec<Stripe> = Vec::new();
+    for k in 0..pairs {
+        let ix = site0 + ((2 * k + 1) * fp.upper_sites) / (2 * pairs);
+        let ix = ix.clamp(1, grid.nx - 3);
+        stripes.push(Stripe { ix, ground: true, top_row: fp.rows, iy_top: top_rail });
+        stripes.push(Stripe { ix: ix + 1, ground: false, top_row: fp.rows, iy_top: top_rail });
+    }
+    // ---- the array: adapters, straps and the region it closes ---------------------------------
+    let mut adapters: Vec<Adapter> = Vec::new();
+    // First closed row of each layer and first closed column, when there is an array.
+    let mut closed: Option<(Vec<u32>, Vec<u32>)> = None;
+    if let Some(array) = &fp.array {
+        let kit = tech.bitcell_kit.as_ref().ok_or_else(|| GenError::Tech("an array without a bitcell kit".into()))?;
+        let index_of = |name: &str| tech.routing_layer(name).map(|(i, _)| i).ok_or_else(|| GenError::Tech(format!("bitcell kit: {name} is not a routing layer")));
+        if index_of(&kit.bitline_layer)? != 1 || index_of(&kit.wordline_layer)? != 2 || index_of(&kit.strap_layer)? != 3 {
+            return Err(GenError::Tech("the bitlines, word lines and straps of the kit must be on the first, second and third routing layer above the pin layer".into()));
         }
-        for row in 0..=fp.rows {
-            if Floorplan::rail_is_ground(row) != ground {
+        let g = &array.geometry;
+        let (ax, ay) = (array.origin.x, array.origin.y);
+        let block = design.blocks.iter().find(|b| matches!(b.kind, BlockKind::BitcellArray { .. })).ok_or_else(|| GenError::Internal("an array in the floorplan but not in the netlist".into()))?;
+        let net_of = |pin: String| block.pins.iter().find(|(p, _)| *p == pin).map(|(_, n)| n.0).ok_or_else(|| GenError::Internal(format!("the array has no pin {pin}")));
+        // Bitlines leave the array downwards. Each moves to the nearest track with a short
+        // bar, one horizontal track below the ends of the array's own lines.
+        let (d_bl, l_bl) = (&draws[0], &tech.routing[1]);
+        let end = ay + g.bitline_end;
+        let ext = d_bl.extension(2);
+        let iy_bl = (end - l_bl.space - 10 - ext).div_euclid(py) as u32;
+        let y_bl = iy_bl as Dbu * py;
+        let mut bitline_tracks: Vec<u32> = Vec::new();
+        for (c, pair) in g.bitlines.iter().enumerate() {
+            for (side, name) in ["BLT", "BLC"].iter().enumerate() {
+                let x = ax + pair[side];
+                let ix = ((x + px / 2).div_euclid(px)) as u32;
+                let xt = ix as Dbu * px;
+                let hw = d_bl.half_width;
+                if bitline_tracks.last().is_some_and(|last| ix < last + 2 && ix + 2 > *last) {
+                    return Err(GenError::Tech("two bitlines of the kit fall on neighbouring tracks".into()));
+                }
+                bitline_tracks.push(ix);
+                adapters.push(Adapter {
+                    net: net_of(format!("{name}_{c}"))?,
+                    nodes: [(0, ix, iy_bl), (0, ix, iy_bl - 1)],
+                    shapes: vec![(1, Rect::new(x - hw, y_bl - hw, x + hw, end + 2 * hw)), (1, Rect::new(x.min(xt) - hw, y_bl - hw, x.max(xt) + hw, y_bl + ext))],
+                });
+            }
+        }
+        // Word lines leave the array to the left. Each moves to the nearest track with a
+        // short bar that stays clear of the array's supply lines on the same layer.
+        let (d_wl, l_wl) = (&draws[1], &tech.routing[2]);
+        let hw = d_wl.half_width;
+        let left = ax + g.outline.x0;
+        let ix_wl = (left - l_wl.space - 10 - 2 * hw - px / 2).div_euclid(px) as u32;
+        let (xa, xj) = (ix_wl as Dbu * px, ix_wl as Dbu * px + px / 2);
+        let mut last_track = None;
+        for (r, wl) in g.wordlines.iter().enumerate() {
+            let y = ay + wl;
+            let iy = ((y + py / 2).div_euclid(py)) as u32;
+            let yt = iy as Dbu * py;
+            if last_track.is_some_and(|last: u32| iy < last + 2) {
+                return Err(GenError::Tech("two word lines of the kit fall on neighbouring tracks".into()));
+            }
+            last_track = Some(iy);
+            adapters.push(Adapter {
+                net: net_of(format!("WL_{r}"))?,
+                nodes: [(1, ix_wl, iy), (1, ix_wl - 1, iy)],
+                shapes: vec![
+                    (2, Rect::new(xa - hw, yt - hw, xj + hw, yt + hw)),
+                    (2, Rect::new(xj - hw, y.min(yt) - hw, xj + hw, y.max(yt) + hw)),
+                    (2, Rect::new(xj - hw, y - hw, ax + g.wordline_end + 2 * hw, y + hw)),
+                ],
+            });
+        }
+        // One stripe under every strap, on a track that no bitline uses.
+        let iy_strap = ((ay + g.strap_span[0] + 200 + py - 1).div_euclid(py)) as u32;
+        let hw4 = draws[2].half_width;
+        for strap in &g.straps {
+            let centre = ax + (strap.x0 + strap.x1) / 2;
+            let (lo, hi) = (ax + strap.x0 + hw4 + 100, ax + strap.x1 - hw4 - 100);
+            let mut tracks: Vec<u32> = ((lo + px - 1).div_euclid(px) as u32..=hi.div_euclid(px) as u32).filter(|ix| !bitline_tracks.contains(ix)).collect();
+            tracks.sort_by_key(|ix| (*ix as Dbu * px - centre).abs());
+            let ix = *tracks.first().ok_or_else(|| GenError::Tech("no free track under a supply strap of the array".into()))?;
+            stripes.push(Stripe { ix, ground: strap.ground, top_row: fp.bottom_rows, iy_top: iy_strap });
+        }
+        // What the array closes: everything from the word-line bars to the right and from
+        // the bitline bars upwards. The second layer stays open one track longer below the
+        // array, where it carries nothing of the array's.
+        let layers = grid.vertical.len();
+        let mut from_y = vec![iy_bl; layers];
+        from_y[0] = iy_bl - 1;
+        from_y[1] = iy_bl + 1;
+        let mut from_x = vec![ix_wl + 1; layers];
+        from_x[1] = ix_wl;
+        closed = Some((from_x, from_y));
+    }
+    let mut supply = [NetRoute { net: design.vss.0, ..Default::default() }, NetRoute { net: design.vdd.0, ..Default::default() }];
+    for stripe in &stripes {
+        let s = &mut supply[usize::from(!stripe.ground)];
+        for iy in rail0..=stripe.iy_top {
+            router.claim(2, stripe.ix, iy, s.net)?;
+            s.nodes.push(grid.id(2, stripe.ix, iy));
+        }
+        for row in 0..=stripe.top_row {
+            if Floorplan::rail_is_ground(row) != stripe.ground {
                 continue;
             }
             let iy = rail0 + row * rows_per_track;
             for layer in 0..2 {
-                router.claim(layer, ix, iy, s.net)?;
-                s.nodes.push(grid.id(layer, ix, iy));
-                s.vias.push(grid.id(layer, ix, iy));
+                router.claim(layer, stripe.ix, iy, s.net)?;
+                s.nodes.push(grid.id(layer, stripe.ix, iy));
+                s.vias.push(grid.id(layer, stripe.ix, iy));
             }
-            s.access.push(Access { ix, iy, patch: None, dx: 0, dy: 0, cost: 0.0 });
+            s.access.push(Access { ix: stripe.ix, iy, patch: None, dx: 0, dy: 0, cost: 0.0 });
         }
     }
     for s in &mut supply {
         s.nodes.sort_unstable();
         s.vias.sort_unstable();
+    }
+    for adapter in &adapters {
+        for &(layer, ix, iy) in &adapter.nodes {
+            router.claim(layer, ix, iy, adapter.net)?;
+        }
+    }
+    if let Some((from_x, from_y)) = &closed {
+        for layer in 0..grid.vertical.len() {
+            for iy in from_y[layer]..grid.ny {
+                for ix in from_x[layer]..grid.nx {
+                    router.block(layer as u32, ix, iy);
+                }
+            }
+        }
     }
 
     // ---- signal pins on the bottom edge ---------------------------------------------------
@@ -319,13 +459,16 @@ fn implement_with(mut rf: Regfile, tech: &Tech, cells: &LeafLibrary, opts: &Phys
             }
             continue;
         }
-        let fixed = match port_of_net.get(&net) {
+        let mut fixed = match port_of_net.get(&net) {
             Some(port) => {
                 let ix = port_track[port];
                 vec![(0, ix, 0), (0, ix, 1)]
             }
             None => Vec::new(),
         };
+        for adapter in adapters.iter().filter(|a| a.net == net) {
+            fixed.extend(adapter.nodes);
+        }
         if pins.len() + usize::from(!fixed.is_empty()) < 2 && fixed.is_empty() {
             continue;
         }
@@ -415,6 +558,11 @@ fn implement_with(mut rf: Regfile, tech: &Tech, cells: &LeafLibrary, opts: &Phys
             }
         }
     }
+    for adapter in &adapters {
+        for &(layer, rect) in &adapter.shapes {
+            wires.push(Wire { layer, rect, net: NetId(adapter.net) });
+        }
+    }
     // Landings added for different pins of one net must not leave a notch between them.
     let mut patches: Vec<&Wire> = wires.iter().filter(|w| w.layer == 0).collect();
     patches.sort_by_key(|w| (w.rect.x0, w.rect.y0));
@@ -441,14 +589,14 @@ fn implement_with(mut rf: Regfile, tech: &Tech, cells: &LeafLibrary, opts: &Phys
                 let ground = port.kind == PortKind::Ground;
                 let rects: Vec<Rect> = stripes
                     .iter()
-                    .filter(|s| s.1 == ground)
-                    .map(|&(ix, _)| {
-                        let e = draws[2].extension(top_rail - rail0 + 1);
+                    .filter(|s| s.ground == ground)
+                    .map(|s| {
+                        let e = draws[2].extension(s.iy_top - rail0 + 1);
                         Rect::new(
-                            ix as Dbu * px - draws[2].half_width,
+                            s.ix as Dbu * px - draws[2].half_width,
                             rail0 as Dbu * py - e,
-                            ix as Dbu * px + draws[2].half_width,
-                            top_rail as Dbu * py + e,
+                            s.ix as Dbu * px + draws[2].half_width,
+                            s.iy_top as Dbu * py + e,
                         )
                     })
                     .collect();
@@ -478,6 +626,21 @@ fn implement_with(mut rf: Regfile, tech: &Tech, cells: &LeafLibrary, opts: &Phys
         };
         let leaf = cells.get(&inst.cell).map_err(|e| GenError::Cells(e.to_string()))?;
         top.place(id, instance_trans(inst, leaf.height)?);
+    }
+    if let Some(array) = &fp.array {
+        let kit = kit.ok_or_else(|| GenError::Cells("the layout of the bitcell kit is needed for an array".into()))?;
+        let block = design.blocks.iter().find(|b| matches!(b.kind, BlockKind::BitcellArray { .. })).ok_or_else(|| GenError::Internal("an array in the floorplan but not in the netlist".into()))?;
+        let id = kit.add_array(tech, &mut layout, &block.cell, &array.geometry).map_err(|e| GenError::Cells(e.to_string()))?;
+        top.place(id, Trans::shift(array.origin.x, array.origin.y));
+    }
+    // Where the rows left of an array end over the longer last row below it.
+    if let (Some(_), Some((layer, cap))) = (&fp.array, &tech.stdcells.well_cap) {
+        let last = fp.bottom_rows.saturating_sub(1);
+        if fp.bottom_rows > 0 && fp.upper_sites < fp.sites && Floorplan::row_orient(last) == rustsram_tech::Orient::N {
+            let y = fp.origin_y + fp.bottom_rows as Dbu * tech.stdcells.row_height;
+            let x0 = fp.origin_x + (fp.upper_sites.saturating_sub(1)) as Dbu * px;
+            top.rect(tech.drawing(layer), Rect::new(x0, y, fp.origin_x + fp.sites as Dbu * px, y + cap));
+        }
     }
     for w in &wires {
         top.rect(tech.drawing(&tech.routing[w.layer].name), w.rect);

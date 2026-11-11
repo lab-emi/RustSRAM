@@ -150,6 +150,12 @@ pub struct StdCells {
     pub liberty: String,
     /// Filler cells by width in sites, widest first.
     pub fillers: Vec<(u32, String)>,
+    /// Name of the well layer of the cells, and the height above a row whose well side is
+    /// up to which that well is drawn where the row above it ends. Without it the end of
+    /// the upper row's well would stand closer to the well ties of the lower row than the
+    /// well-to-diffusion spacing allows. `None`: rows above never end over a longer row.
+    #[serde(default)]
+    pub well_cap: Option<(String, Dbu)>,
     /// Roles of the cells the register-file generator instantiates.
     pub roles: BTreeMap<String, CellRole>,
 }
@@ -323,6 +329,192 @@ pub struct Tech {
     pub simulation: Simulation,
     /// Checks.
     pub checks: Checks,
+    /// The bitcell kit, if the PDK has one that may be reused.
+    #[serde(default)]
+    pub bitcell_kit: Option<BitcellKit>,
+}
+
+/// One bitline of a kit block.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct KitBitline {
+    /// `true` or `complement`.
+    pub side: String,
+    /// Column inside the block.
+    pub column: u32,
+    /// Centre of the line, from the block origin.
+    pub x: Dbu,
+}
+
+/// One supply strap of the kit's power block.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct KitStrap {
+    /// `power` or `ground`.
+    pub supply: String,
+    /// Left edge, from the origin of the power block.
+    pub x0: Dbu,
+    /// Right edge.
+    pub x1: Dbu,
+}
+
+/// A foundry bitcell kit: prebuilt blocks of bitcells that tile into an array, with the
+/// geometry of their bitlines, word lines and supply straps and the devices they contain.
+/// Lengths are in database units from the origin of the first block.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BitcellKit {
+    /// GDS file that holds the kit cells, relative to the PDK root. It must be pinned.
+    pub gds: String,
+    /// The block of bitcells with its well taps.
+    pub block: String,
+    /// The cell that ends the word lines of a block on the left; mirrored on the right.
+    pub edge: String,
+    /// The supply straps over `power_blocks` blocks.
+    pub power: String,
+    /// Blocks one power cell spans.
+    pub power_blocks: u32,
+    /// Rows of one block.
+    pub block_rows: u32,
+    /// Columns of one block.
+    pub block_columns: u32,
+    /// Pitch of blocks, x and y.
+    pub block_pitch: [Dbu; 2],
+    /// Pitch of the rows inside a block.
+    pub row_pitch: Dbu,
+    /// Outline of one block around its origin: `[x0, y0, x1, y1]`.
+    pub block_box: [Dbu; 4],
+    /// Width of the edge cell beyond the first and the last block.
+    pub edge_width: Dbu,
+    /// Routing layer of the bitlines.
+    pub bitline_layer: String,
+    /// The bitlines of a block.
+    pub bitlines: Vec<KitBitline>,
+    /// y at which the bitline metal of a block ends at the bottom.
+    pub bitline_end: Dbu,
+    /// Routing layer of the word lines.
+    pub wordline_layer: String,
+    /// x at which the word-line metal ends in the left edge cell.
+    pub wordline_end: Dbu,
+    /// Routing layer of the supply straps.
+    pub strap_layer: String,
+    /// The straps of one power cell.
+    pub straps: Vec<KitStrap>,
+    /// y range of a strap in one block: `[y0, y1]`.
+    pub strap_span: [Dbu; 2],
+    /// Capacitance one cell adds to a word line, in farads (for sizing the drivers).
+    pub wordline_load_f: f64,
+    /// Subcircuit of one bitcell for LVS. Pins: `BLC_BOT BLC_TOP BLT_BOT BLT_TOP LWL RWL
+    /// VDD VSS`; the cell of an odd row swaps bottom and top, the cell of an odd column
+    /// swaps left and right.
+    pub cell_netlist: String,
+    /// Subcircuit of the devices at one end of a word line. Pins: `LWL VDD VSS`.
+    pub edge_netlist: String,
+    /// Name of the subcircuit in `cell_netlist`.
+    pub cell_subckt: String,
+    /// Name of the subcircuit in `edge_netlist`.
+    pub edge_subckt: String,
+}
+
+/// A supply strap of an array.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArrayStrap {
+    /// Whether the strap is ground.
+    pub ground: bool,
+    /// Left edge.
+    pub x0: Dbu,
+    /// Right edge.
+    pub x1: Dbu,
+}
+
+/// Where the connections of an array of kit blocks are, from the origin of its first block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArrayGeometry {
+    /// Rows.
+    pub rows: u32,
+    /// Columns.
+    pub columns: u32,
+    /// Blocks along x and along y.
+    pub blocks: [u32; 2],
+    /// Outline, edge cells included.
+    pub outline: Rect,
+    /// Centre of the true and of the complement bitline of each column.
+    pub bitlines: Vec<[Dbu; 2]>,
+    /// y at which the bitline metal ends at the bottom.
+    pub bitline_end: Dbu,
+    /// Centre of the word line of each row.
+    pub wordlines: Vec<Dbu>,
+    /// x at which the word-line metal ends on the left.
+    pub wordline_end: Dbu,
+    /// Supply straps, left to right.
+    pub straps: Vec<ArrayStrap>,
+    /// y range the straps cover.
+    pub strap_span: [Dbu; 2],
+}
+
+impl BitcellKit {
+    /// The geometry of an array of `rows` by `columns` cells. Both must be multiples of the
+    /// block size. Power cells cover the blocks in groups of `power_blocks`; blocks left
+    /// over at the right end get their supply along the rows from their neighbours.
+    pub fn geometry(&self, rows: u32, columns: u32) -> Result<ArrayGeometry, TechError> {
+        let bad = |message: String| TechError::Invalid(format!("bitcell kit: {message}"));
+        if rows == 0 || columns == 0 || !rows.is_multiple_of(self.block_rows) || !columns.is_multiple_of(self.block_columns) {
+            return Err(bad(format!("an array of {rows} x {columns} cells is not a whole number of {} x {} blocks", self.block_rows, self.block_columns)));
+        }
+        let blocks = [columns / self.block_columns, rows / self.block_rows];
+        if blocks[0] < self.power_blocks {
+            return Err(bad(format!("an array needs at least {} blocks along its rows for one power cell", self.power_blocks)));
+        }
+        let [px, py] = self.block_pitch;
+        let outline = Rect::new(
+            -self.edge_width,
+            self.block_box[1],
+            px * blocks[0] as Dbu + self.edge_width,
+            py * (blocks[1] as Dbu - 1) + self.block_box[3],
+        );
+        let mut bitlines = vec![[0; 2]; columns as usize];
+        let mut seen = vec![[false; 2]; self.block_columns as usize];
+        for line in &self.bitlines {
+            let side = match line.side.as_str() {
+                "true" => 0,
+                "complement" => 1,
+                other => return Err(bad(format!("bitline side `{other}`: expected true or complement"))),
+            };
+            if line.column >= self.block_columns {
+                return Err(bad(format!("bitline of column {} in a block of {} columns", line.column, self.block_columns)));
+            }
+            seen[line.column as usize][side] = true;
+            for b in 0..blocks[0] {
+                bitlines[(b * self.block_columns + line.column) as usize][side] = px * b as Dbu + line.x;
+            }
+        }
+        if seen.iter().any(|s| !s[0] || !s[1]) {
+            return Err(bad("every column of a block needs a true and a complement bitline".into()));
+        }
+        let wordlines = (0..rows).map(|r| py * (r / self.block_rows) as Dbu + self.row_pitch * (r % self.block_rows) as Dbu).collect();
+        let mut straps = Vec::new();
+        for k in 0..blocks[0] / self.power_blocks {
+            let x = px * (k * self.power_blocks) as Dbu;
+            for strap in &self.straps {
+                let ground = match strap.supply.as_str() {
+                    "ground" => true,
+                    "power" => false,
+                    other => return Err(bad(format!("strap supply `{other}`: expected power or ground"))),
+                };
+                straps.push(ArrayStrap { ground, x0: x + strap.x0, x1: x + strap.x1 });
+            }
+        }
+        straps.sort_by_key(|s| s.x0);
+        Ok(ArrayGeometry {
+            rows,
+            columns,
+            blocks,
+            outline,
+            bitlines,
+            bitline_end: self.bitline_end,
+            wordlines,
+            wordline_end: self.wordline_end,
+            straps,
+            strap_span: [self.strap_span[0], py * (blocks[1] as Dbu - 1) + self.strap_span[1]],
+        })
+    }
 }
 
 /// How the installed PDK compares with the description.
@@ -547,6 +739,25 @@ mod tests {
         let binding = tech.bind(Path::new("/nonexistent-pdk-root"));
         assert!(!binding.matches());
         assert_eq!(binding.mismatches.len(), tech.pdk.files.len());
+    }
+
+    #[test]
+    fn array_geometry_follows_the_kit() {
+        let tech = Tech::load(&description()).unwrap();
+        let kit = tech.bitcell_kit.as_ref().unwrap();
+        // 32 rows, 6 columns: two row blocks, three column blocks, one power cell.
+        let g = kit.geometry(32, 6).unwrap();
+        assert_eq!(g.blocks, [3, 2]);
+        assert_eq!(g.outline, Rect::new(-1610, -1435, 3 * 5620 + 1610, 18140 + 17485));
+        assert_eq!(g.bitlines[0], [905, 1905]);
+        assert_eq!(g.bitlines[1], [4715, 3715]);
+        assert_eq!(g.bitlines[4], [2 * 5620 + 905, 2 * 5620 + 1905]);
+        assert_eq!((g.wordlines[0], g.wordlines[15], g.wordlines[16], g.wordlines[31]), (0, 16050, 18140, 34190));
+        assert_eq!(g.straps, vec![ArrayStrap { ground: true, x0: 160, x1: 2970 }, ArrayStrap { ground: false, x0: 5780, x1: 8590 }]);
+        assert_eq!(g.strap_span, [-1410, 18140 + 17485]);
+        assert!(kit.geometry(20, 6).is_err());
+        assert!(kit.geometry(32, 5).is_err());
+        assert!(kit.geometry(16, 2).is_err());
     }
 
     /// Runs only where the PDK is installed: `RUSTSRAM_PDK_ROOT=... cargo test -- --ignored`.

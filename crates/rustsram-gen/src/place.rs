@@ -10,11 +10,21 @@
 use std::collections::BTreeMap;
 
 use rustsram_cells::LeafLibrary;
-use rustsram_tech::{Dbu, Orient, Tech};
+use rustsram_tech::{ArrayGeometry, Dbu, Orient, Point, Tech};
 
 use crate::GenError;
 use crate::netlist::{Design, Loc, Zone};
 use crate::regfile::{PlanColumn, Regfile};
+use crate::sram::Sram;
+
+/// Where the bitcell array of an SRAM sits in the macro.
+#[derive(Clone, Debug)]
+pub struct ArrayPlace {
+    /// Position of the origin of the array (of its first block).
+    pub origin: Point,
+    /// The connections of the array, from its origin.
+    pub geometry: ArrayGeometry,
+}
 
 /// The floorplan of a placed macro. Lengths in database units; sites and rows count from
 /// the lower-left corner of the row area.
@@ -40,6 +50,11 @@ pub struct Floorplan {
     pub bit_zones: Vec<(u32, u32)>,
     /// Number of filler instances added.
     pub fillers: usize,
+    /// Sites of the rows above the bottom periphery. A register file fills them all; in an
+    /// SRAM they hold the row periphery and the array stands to their right.
+    pub upper_sites: u32,
+    /// The bitcell array of an SRAM.
+    pub array: Option<ArrayPlace>,
 }
 
 impl Floorplan {
@@ -353,9 +368,33 @@ pub fn place(rf: &mut Regfile, tech: &Tech, cells: &LeafLibrary) -> Result<Floor
         }
     }
 
-    // ---- fillers ----------------------------------------------------------------------------
+    let fillers = fill_rows(design, tech, &mut occupied, |_| sites, origin_x, origin_y)?;
+
+    Ok(Floorplan {
+        width: 2 * origin_x + sites as Dbu * site,
+        height: origin_y + total_rows as Dbu * row_h + MARGIN_TOP_TRACKS * tech.grid.pitch_y,
+        origin_x,
+        origin_y,
+        sites,
+        rows: total_rows,
+        bottom_rows,
+        columns,
+        bit_zones,
+        fillers,
+        upper_sites: sites,
+        array: None,
+    })
+}
+
+/// Closes every gap of every row with filler cells. `occupied[row]` lists the placed cells
+/// as `(first site, width)`; `row_sites(row)` is the width of the row in sites. Returns the
+/// number of fillers added.
+fn fill_rows(design: &mut Design, tech: &Tech, occupied: &mut [Vec<(u32, u32)>], row_sites: impl Fn(u32) -> u32, origin_x: Dbu, origin_y: Dbu) -> Result<usize, GenError> {
+    let site = tech.stdcells.site_width;
+    let row_h = tech.stdcells.row_height;
     let mut fillers = 0usize;
-    for row in 0..total_rows {
+    for row in 0..occupied.len() as u32 {
+        let sites = row_sites(row);
         let mut cells_in_row = std::mem::take(&mut occupied[row as usize]);
         cells_in_row.sort_unstable();
         let mut gaps = Vec::new();
@@ -382,18 +421,136 @@ pub fn place(rf: &mut Regfile, tech: &Tech, cells: &LeafLibrary) -> Result<Floor
                 };
                 let id = design.insts.len();
                 design.inst(format!("fill_{row}_{start}"), cell, Zone::Corner, Vec::new());
-                design.insts[id].loc = Some(Loc {
-                    x: origin_x + start as Dbu * site,
-                    y: origin_y + row as Dbu * row_h,
-                    orient: Floorplan::row_orient(row),
-                });
+                design.insts[id].loc = Some(Loc { x: origin_x + start as Dbu * site, y: origin_y + row as Dbu * row_h, orient: Floorplan::row_orient(row) });
                 fillers += 1;
                 start += w;
                 left -= w;
             }
         }
     }
+    Ok(fillers)
+}
 
+/// Sites between the row periphery and the outline of the array: room for the wells to
+/// keep their distance and for the word lines to move onto the routing grid.
+const ARRAY_GAP_SITES: u32 = 5;
+/// Horizontal tracks between the column periphery and the outline of the array: room for
+/// the bitlines to move onto the routing grid.
+const ARRAY_GAP_TRACKS: Dbu = 6;
+/// Sites right of the array outline.
+const ARRAY_RIGHT_SITES: u32 = 2;
+
+/// Places every instance of an SRAM and adds the fillers.
+///
+/// The array stands in the upper right. The column periphery fills rows below it over the
+/// whole width, each bit under its columns, with the control logic at the left; the row
+/// periphery fills rows left of the array, each word-line driver near its row.
+pub fn place_sram(sram: &mut Sram, tech: &Tech, cells: &LeafLibrary) -> Result<Floorplan, GenError> {
+    let site = tech.stdcells.site_width;
+    let row_h = tech.stdcells.row_height;
+    if site != tech.grid.pitch_x || row_h % tech.grid.pitch_y != 0 {
+        return Err(GenError::Tech("the routing grid must match the placement site and divide the row height".into()));
+    }
+    let kit = tech.bitcell_kit.as_ref().ok_or_else(|| GenError::Tech(format!("{}: no bitcell kit is described", tech.name)))?;
+    let geometry = kit.geometry(sram.rows, sram.array_columns()).map_err(|e| GenError::Tech(e.to_string()))?;
+    let outline = geometry.outline;
+    let mut widths = Widths { cells, site, cache: BTreeMap::new() };
+    let design = &mut sram.design;
+
+    // ---- the cells of each zone, in netlist order ---------------------------------------------
+    let mut corner: Vec<usize> = Vec::new();
+    let mut column: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+    let mut periphery: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+    for (i, inst) in design.insts.iter().enumerate() {
+        match inst.zone {
+            Zone::Corner => corner.push(i),
+            Zone::Column { bit } => column.entry(bit).or_default().push(i),
+            Zone::RowPeriphery { row } => periphery.entry(row).or_default().push(i),
+            Zone::Bit { .. } | Zone::Strip { .. } => return Err(GenError::Internal(format!("{}: a storage zone in an SRAM", inst.name))),
+        }
+    }
+
+    // ---- the rows left of the array -------------------------------------------------------------
+    let gap_y = ARRAY_GAP_TRACKS * tech.grid.pitch_y;
+    let upper_rows = ((gap_y + outline.height() + row_h - 1) / row_h) as u32;
+    let mut periphery_items: Vec<(usize, u32, u32)> = Vec::new(); // (instance, preferred row, width)
+    for (row, list) in &periphery {
+        let y = gap_y - outline.y0 + *geometry.wordlines.get(*row as usize).ok_or_else(|| GenError::Internal(format!("row periphery of row {row}, which the array does not have")))?;
+        let preferred = ((y / row_h) as u32).min(upper_rows - 1);
+        for &i in list {
+            periphery_items.push((i, preferred, widths.of(&design.insts[i].cell)?));
+        }
+    }
+    let periphery_total: u32 = periphery_items.iter().map(|c| c.2).sum();
+    let mut periphery_w = periphery_items.iter().map(|c| c.2).max().unwrap_or(0).max(periphery_total.div_ceil(upper_rows)).max(4);
+    let wanted: Vec<(u32, u32)> = periphery_items.iter().map(|c| (c.1, c.2)).collect();
+    let periphery_rows = loop {
+        if let Some(a) = pack_rows(&wanted, upper_rows, periphery_w) {
+            break a;
+        }
+        periphery_w += 1;
+        if periphery_w > periphery_total {
+            return Err(GenError::Place("the row periphery cannot be packed".into()));
+        }
+    };
+
+    // ---- x of the array and of the bit zones ----------------------------------------------------
+    let origin_x = MARGIN_X_TRACKS * tech.grid.pitch_x;
+    let origin_y = MARGIN_BOTTOM_TRACKS * tech.grid.pitch_y;
+    let array_x = origin_x + (periphery_w + ARRAY_GAP_SITES) as Dbu * site - outline.x0;
+    let array_sites = ((outline.width() + site - 1) / site) as u32 + ARRAY_RIGHT_SITES;
+    let sites = periphery_w + ARRAY_GAP_SITES + array_sites;
+    let half_column = kit.block_pitch[0] / (2 * kit.block_columns as Dbu);
+    let zone_of = |first: u32, count: u32| -> (u32, u32) {
+        let lines = geometry.bitlines[first as usize..(first + count) as usize].iter().flatten();
+        let x0 = lines.clone().min().copied().unwrap_or(0) - half_column / 2;
+        let x1 = lines.max().copied().unwrap_or(0) + half_column / 2;
+        let start = ((array_x + x0 - origin_x) / site).max(0) as u32;
+        (start.min(sites - 1), (((x1 - x0) / site) as u32).max(1))
+    };
+    let mut bit_zones: Vec<(u32, u32)> = (0..sram.width).map(|bit| zone_of(bit * sram.mux, sram.mux)).collect();
+    bit_zones.push(zone_of(sram.columns, sram.reference_columns));
+
+    // ---- the rows below the array -----------------------------------------------------------------
+    let mut bottom_cells: Vec<(usize, u32, u32)> = Vec::new(); // (instance, wanted first site, width)
+    for &i in &corner {
+        bottom_cells.push((i, 0, widths.of(&design.insts[i].cell)?));
+    }
+    for (bit, list) in &column {
+        let start = bit_zones.get(*bit as usize).map(|z| z.0).ok_or_else(|| GenError::Internal(format!("no columns for bit {bit}")))?;
+        for &i in list {
+            bottom_cells.push((i, start, widths.of(&design.insts[i].cell)?));
+        }
+    }
+    let bottom_items: Vec<(u32, u32)> = bottom_cells.iter().map(|c| (c.1, c.2)).collect();
+    let Some(bottom_rows) = (1..=MAX_BOTTOM_ROWS).find(|r| pack_bottom(&bottom_items, sites, *r).is_some()) else {
+        return Err(GenError::Place(format!("the logic below the array does not fit in {MAX_BOTTOM_ROWS} rows")));
+    };
+    let total_rows = bottom_rows + upper_rows;
+
+    // ---- positions -----------------------------------------------------------------------------------
+    let mut occupied: Vec<Vec<(u32, u32)>> = vec![Vec::new(); total_rows as usize];
+    let mut put = |design: &mut Design, i: usize, row: u32, site_x: u32, w: u32| {
+        design.insts[i].loc = Some(Loc { x: origin_x + site_x as Dbu * site, y: origin_y + row as Dbu * row_h, orient: Floorplan::row_orient(row) });
+        occupied[row as usize].push((site_x, w));
+    };
+    let packed = pack_bottom(&bottom_items, sites, bottom_rows).expect("checked above");
+    for (&(i, _, w), (shelf, x)) in bottom_cells.iter().zip(packed) {
+        put(design, i, bottom_rows - 1 - shelf, x, w);
+    }
+    // The row periphery is packed against the array: drivers next to their word lines.
+    let mut used = vec![0u32; upper_rows as usize];
+    for (&(_, _, w), &row) in periphery_items.iter().zip(&periphery_rows) {
+        used[row as usize] += w;
+    }
+    let mut cursor: Vec<u32> = used.iter().map(|u| periphery_w - u).collect();
+    for (&(i, _, w), &row) in periphery_items.iter().zip(&periphery_rows) {
+        put(design, i, bottom_rows + row, cursor[row as usize], w);
+        cursor[row as usize] += w;
+    }
+    let fillers = fill_rows(design, tech, &mut occupied, |row| if row < bottom_rows { sites } else { periphery_w }, origin_x, origin_y)?;
+
+    let upper_y = origin_y + bottom_rows as Dbu * row_h;
     Ok(Floorplan {
         width: 2 * origin_x + sites as Dbu * site,
         height: origin_y + total_rows as Dbu * row_h + MARGIN_TOP_TRACKS * tech.grid.pitch_y,
@@ -402,9 +559,11 @@ pub fn place(rf: &mut Regfile, tech: &Tech, cells: &LeafLibrary) -> Result<Floor
         sites,
         rows: total_rows,
         bottom_rows,
-        columns,
+        columns: vec![(PlanColumn::Periphery, 0, periphery_w)],
         bit_zones,
         fillers,
+        upper_sites: periphery_w,
+        array: Some(ArrayPlace { origin: Point::new(array_x, upper_y + gap_y - outline.y0), geometry }),
     })
 }
 

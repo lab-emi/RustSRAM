@@ -64,39 +64,39 @@ impl Default for RegfileOptions {
 }
 
 /// Sinks one X1 gate drives without a buffer.
-const DIRECT_FANOUT: usize = 6;
+pub(crate) const DIRECT_FANOUT: usize = 6;
 /// Sinks per copy of the largest buffer.
-const MAX_FANOUT: usize = 48;
+pub(crate) const MAX_FANOUT: usize = 48;
 
 /// A signal as one or more separately driven copies; sinks are handed out in order so that
 /// neighbouring sinks share a copy.
 #[derive(Clone, Debug)]
-struct Fan {
-    copies: Vec<NetId>,
-    per_copy: usize,
-    used: usize,
+pub(crate) struct Fan {
+    pub(crate) copies: Vec<NetId>,
+    pub(crate) per_copy: usize,
+    pub(crate) used: usize,
 }
 
 impl Fan {
-    fn single(net: NetId) -> Self {
+    pub(crate) fn single(net: NetId) -> Self {
         Self { copies: vec![net], per_copy: usize::MAX, used: 0 }
     }
 
-    fn take(&mut self) -> NetId {
+    pub(crate) fn take(&mut self) -> NetId {
         let i = (self.used / self.per_copy).min(self.copies.len() - 1);
         self.used += 1;
         self.copies[i]
     }
 }
 
-struct Builder<'a> {
-    d: Design,
-    tech: &'a Tech,
+pub(crate) struct Builder<'a> {
+    pub(crate) d: Design,
+    pub(crate) tech: &'a Tech,
 }
 
 impl Builder<'_> {
     /// Places a cell of `role` and connects its role pins.
-    fn cell(&mut self, role: &str, zone: Zone, name: &str, conns: &[(&str, NetId)]) -> Result<(), GenError> {
+    pub(crate) fn cell(&mut self, role: &str, zone: Zone, name: &str, conns: &[(&str, NetId)]) -> Result<(), GenError> {
         let binding = self.tech.role(role).map_err(|e| GenError::Tech(e.to_string()))?;
         let mut pins = Vec::with_capacity(conns.len());
         for (role_pin, net) in conns {
@@ -113,7 +113,7 @@ impl Builder<'_> {
     }
 
     /// A gate of `role` with inputs on pins `a`, `b`, `c`, `d` and its output on `out_pin`.
-    fn gate(&mut self, role: &str, out_pin: &str, zone: Zone, name: &str, inputs: &[NetId]) -> Result<NetId, GenError> {
+    pub(crate) fn gate(&mut self, role: &str, out_pin: &str, zone: Zone, name: &str, inputs: &[NetId]) -> Result<NetId, GenError> {
         let out = self.d.net(&format!("n_{name}"));
         let names = ["a", "b", "c", "d"];
         let mut conns: Vec<(&str, NetId)> = inputs.iter().enumerate().map(|(i, n)| (names[i], *n)).collect();
@@ -122,12 +122,12 @@ impl Builder<'_> {
         Ok(out)
     }
 
-    fn inv(&mut self, zone: Zone, name: &str, a: NetId) -> Result<NetId, GenError> {
+    pub(crate) fn inv(&mut self, zone: Zone, name: &str, a: NetId) -> Result<NetId, GenError> {
         self.gate("inv", "y", zone, name, &[a])
     }
 
     /// NAND of 1 to 4 inputs (an inverter for one input).
-    fn nand(&mut self, zone: Zone, name: &str, inputs: &[NetId]) -> Result<NetId, GenError> {
+    pub(crate) fn nand(&mut self, zone: Zone, name: &str, inputs: &[NetId]) -> Result<NetId, GenError> {
         match inputs.len() {
             1 => self.inv(zone, name, inputs[0]),
             2 => self.gate("nand2", "y", zone, name, inputs),
@@ -138,7 +138,7 @@ impl Builder<'_> {
     }
 
     /// NOR of 1 to 4 inputs (an inverter for one input).
-    fn nor(&mut self, zone: Zone, name: &str, inputs: &[NetId]) -> Result<NetId, GenError> {
+    pub(crate) fn nor(&mut self, zone: Zone, name: &str, inputs: &[NetId]) -> Result<NetId, GenError> {
         match inputs.len() {
             1 => self.inv(zone, name, inputs[0]),
             2 => self.gate("nor2", "y", zone, name, inputs),
@@ -149,7 +149,7 @@ impl Builder<'_> {
     }
 
     /// AND of up to 16 inputs. Returns the output and whether it is active low.
-    fn and_reduce(&mut self, zone: Zone, name: &str, inputs: &[NetId]) -> Result<(NetId, bool), GenError> {
+    pub(crate) fn and_reduce(&mut self, zone: Zone, name: &str, inputs: &[NetId]) -> Result<(NetId, bool), GenError> {
         if inputs.len() <= 4 {
             return Ok((self.nand(zone, name, inputs)?, true));
         }
@@ -165,7 +165,7 @@ impl Builder<'_> {
 
     /// Drives `sinks` loads from `src`, inverting or not, with as many buffer copies as
     /// needed. A non-inverting fan of few sinks is the source itself.
-    fn fan(&mut self, zone: Zone, name: &str, src: NetId, sinks: usize, invert: bool) -> Result<Fan, GenError> {
+    pub(crate) fn fan(&mut self, zone: Zone, name: &str, src: NetId, sinks: usize, invert: bool) -> Result<Fan, GenError> {
         if !invert && sinks <= DIRECT_FANOUT {
             return Ok(Fan::single(src));
         }
@@ -189,7 +189,7 @@ impl Builder<'_> {
 
     /// From active-low requests `lows[m]` of ports in rising priority, the active-high
     /// "port m requests and no higher port does", each as a fan over `sinks`.
-    fn prioritise(&mut self, zone: Zone, name: &str, lows: &[NetId], sinks: usize) -> Result<Vec<Fan>, GenError> {
+    pub(crate) fn prioritise(&mut self, zone: Zone, name: &str, lows: &[NetId], sinks: usize) -> Result<Vec<Fan>, GenError> {
         let mut highs: Vec<NetId> = Vec::with_capacity(lows.len());
         for (m, low) in lows.iter().enumerate().rev() {
             let net = if highs.is_empty() {
@@ -211,7 +211,7 @@ impl Builder<'_> {
 
     /// A buffer tree from `src` (assumed strongly driven) to groups of sinks. Each group
     /// gets a leaf driver in its zone; twelve leaves share one intermediate buffer.
-    fn tree(&mut self, name: &str, src: NetId, groups: &[(Zone, usize)], invert_leaf: bool) -> Result<Vec<Fan>, GenError> {
+    pub(crate) fn tree(&mut self, name: &str, src: NetId, groups: &[(Zone, usize)], invert_leaf: bool) -> Result<Vec<Fan>, GenError> {
         let mut roots: Vec<NetId> = Vec::new();
         if groups.len() <= 12 {
             roots.push(src);

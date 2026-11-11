@@ -173,14 +173,140 @@ pub fn subckt(design: &Design, library: &BTreeMap<String, Vec<String>>, power: &
         }
         writeln!(s, " {}", inst.cell).unwrap();
     }
+    for block in &design.blocks {
+        write!(s, "X{}", block.name).unwrap();
+        for (column, (_, net)) in block.pins.iter().enumerate() {
+            if column % 8 == 7 {
+                s.push_str("\n+");
+            }
+            write!(s, " {}", design.nets[net.0 as usize]).unwrap();
+        }
+        writeln!(s, " {}", block.cell).unwrap();
+    }
     writeln!(s, ".ENDS {}", design.name).unwrap();
     Ok(s)
+}
+
+/// How the devices of a bitcell-kit netlist are written.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum KitView {
+    /// As the LVS deck reads them: transistors as `M` cards, the marker resistors of
+    /// bitlines and word lines with their layer models.
+    Lvs,
+    /// For the circuit simulator before any layout exists: transistors as calls of the
+    /// PDK's device subcircuits, marker resistors as plain resistors, and an estimated
+    /// wire capacitance per cell on each bitline and on the word line, in farads.
+    Schematic {
+        /// Wire capacitance of one bitline per cell.
+        bitline_f: f64,
+        /// Wire capacitance of the word line per cell.
+        wordline_f: f64,
+    },
+}
+
+/// Rewrites the cards of a kit subcircuit for the simulator: `M` cards become calls of the
+/// device subcircuit of the same name and resistors lose their layer model.
+fn simulation_cards(text: &str) -> String {
+    let mut s = String::new();
+    for line in text.trim_start().lines() {
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        match tokens.first().and_then(|t| t.chars().next()) {
+            Some('M' | 'm') => writeln!(s, "X{line}").unwrap(),
+            Some('R' | 'r') if tokens.len() >= 4 => writeln!(s, "{} {} {} {}", tokens[0], tokens[1], tokens[2], tokens[3]).unwrap(),
+            _ => writeln!(s, "{line}").unwrap(),
+        }
+    }
+    s
+}
+
+/// The subcircuit of a bitcell array built from the kit of a technology: `rows` word lines
+/// and `columns` bitline pairs, ports `BLT_c BLC_c` per column, then `WL_r` per row, then
+/// the supplies. The kit's cell and edge subcircuits come first. The cell of an odd row is
+/// mirrored top to bottom and the cell of an odd column left to right, as in the layout, so
+/// the marker resistors chain along the bitlines and the word lines.
+pub fn kit_array(kit: &rustsram_tech::BitcellKit, name: &str, rows: u32, columns: u32, power: &str, ground: &str, view: KitView) -> String {
+    let mut s = String::new();
+    writeln!(s, "* Bitcell array of {rows} x {columns} cells of the PDK kit (devices as in the PDK's memory netlists, Apache-2.0, IHP PDK Authors).").unwrap();
+    match view {
+        KitView::Lvs => {
+            s.push_str(kit.cell_netlist.trim_start());
+            s.push('\n');
+            s.push_str(kit.edge_netlist.trim_start());
+        }
+        KitView::Schematic { .. } => {
+            s.push_str(&simulation_cards(&kit.cell_netlist));
+            s.push('\n');
+            s.push_str(&simulation_cards(&kit.edge_netlist));
+        }
+    }
+    s.push('\n');
+    write!(s, ".SUBCKT {name}").unwrap();
+    let mut column = 0;
+    let mut port = |s: &mut String, p: String| {
+        if column >= 8 {
+            s.push_str("\n+");
+            column = 0;
+        }
+        write!(s, " {p}").unwrap();
+        column += 1;
+    };
+    for c in 0..columns {
+        port(&mut s, format!("BLT_{c}"));
+        port(&mut s, format!("BLC_{c}"));
+    }
+    for r in 0..rows {
+        port(&mut s, format!("WL_{r}"));
+    }
+    port(&mut s, power.to_string());
+    port(&mut s, ground.to_string());
+    s.push('\n');
+    let bl = |kind: &str, c: u32, k: u32| if k == 0 { format!("{kind}_{c}") } else { format!("{}_{c}_{k}", kind.to_lowercase()) };
+    let wl = |r: u32, k: u32| if k == 0 { format!("WL_{r}") } else { format!("wl_{r}_{k}") };
+    for c in 0..columns {
+        for r in 0..rows {
+            let (bottom, top) = if r % 2 == 1 { (r + 1, r) } else { (r, r + 1) };
+            let (left, right) = if c % 2 == 1 { (c + 1, c) } else { (c, c + 1) };
+            writeln!(
+                s,
+                "Xbit_{r}_{c} {} {} {} {} {} {} {power} {ground} {}",
+                bl("BLC", c, bottom),
+                bl("BLC", c, top),
+                bl("BLT", c, bottom),
+                bl("BLT", c, top),
+                wl(r, left),
+                wl(r, right),
+                kit.cell_subckt
+            )
+            .unwrap();
+            if let KitView::Schematic { bitline_f, wordline_f } = view {
+                if bitline_f > 0.0 {
+                    writeln!(s, "Cblt_{r}_{c} {} {ground} {bitline_f:e}", bl("BLT", c, r + 1)).unwrap();
+                    writeln!(s, "Cblc_{r}_{c} {} {ground} {bitline_f:e}", bl("BLC", c, r + 1)).unwrap();
+                }
+                if wordline_f > 0.0 {
+                    writeln!(s, "Cwl_{r}_{c} {} {ground} {wordline_f:e}", wl(r, c + 1)).unwrap();
+                }
+            }
+        }
+    }
+    for r in 0..rows {
+        writeln!(s, "Xedge_l_{r} {} {power} {ground} {}", wl(r, 0), kit.edge_subckt).unwrap();
+        writeln!(s, "Xedge_r_{r} {} {power} {ground} {}", wl(r, columns), kit.edge_subckt).unwrap();
+    }
+    writeln!(s, ".ENDS {name}\n").unwrap();
+    s
 }
 
 /// A netlist that needs no other file: the library subcircuits of the cells the design
 /// uses, copied from `library_text`, followed by the design. Instances of cells without
 /// any device (fillers) are left out; they have no counterpart in an extracted layout.
 pub fn standalone(design: &Design, library_text: &str, power: &str, ground: &str, title: &str) -> Result<String, SpiceError> {
+    standalone_with(design, library_text, power, ground, title, "")
+}
+
+/// [`standalone`] with the subcircuits of the design's hard blocks in `blocks`, written
+/// between the library cells and the design.
+pub fn standalone_with(design: &Design, library_text: &str, power: &str, ground: &str, title: &str, blocks: &str) -> Result<String, SpiceError> {
     let empty = empty_subckts(library_text);
     let mut kept = design.clone();
     kept.insts.retain(|i| !empty.contains(&i.cell));
@@ -191,6 +317,7 @@ pub fn standalone(design: &Design, library_text: &str, power: &str, ground: &str
     writeln!(s, "* Cell subcircuits are copied from the PDK cell library (Apache-2.0, IHP PDK Authors).").unwrap();
     writeln!(s).unwrap();
     s.push_str(&extract_subckts(library_text, &names)?);
+    s.push_str(blocks);
     s.push_str(&subckt(&kept, &subckt_pins(library_text), power, ground)?);
     Ok(s)
 }

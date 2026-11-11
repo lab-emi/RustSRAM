@@ -124,6 +124,35 @@ pub struct Instance {
     pub loc: Option<Loc>,
 }
 
+/// An instance of a hard block: a cell that is not from the leaf library and has its own
+/// layout, netlist and model (the bitcell array of an SRAM).
+#[derive(Clone, Debug)]
+pub struct Block {
+    /// Instance name.
+    pub name: String,
+    /// Name of the block's cell.
+    pub cell: String,
+    /// What the block is.
+    pub kind: BlockKind,
+    /// Pin name and net, in the order of the cell's ports.
+    pub pins: Vec<(String, NetId)>,
+}
+
+/// The kinds of hard block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockKind {
+    /// An array of bitcells: pins `BLT_c`, `BLC_c` for each column, `WL_r` for each row,
+    /// then the supplies.
+    BitcellArray {
+        /// Word lines.
+        rows: u32,
+        /// Data columns.
+        columns: u32,
+        /// Reference columns after the data columns; their cells are never written.
+        reference_columns: u32,
+    },
+}
+
 /// The netlist of one macro.
 #[derive(Clone, Debug)]
 pub struct Design {
@@ -133,6 +162,8 @@ pub struct Design {
     pub nets: Vec<String>,
     /// Instances by id.
     pub insts: Vec<Instance>,
+    /// Hard blocks.
+    pub blocks: Vec<Block>,
     /// Ports in interface order.
     pub ports: Vec<Port>,
     /// The power net.
@@ -149,6 +180,7 @@ impl Design {
             name: name.to_string(),
             nets: Vec::new(),
             insts: Vec::new(),
+            blocks: Vec::new(),
             ports: Vec::new(),
             vdd: NetId(0),
             vss: NetId(0),

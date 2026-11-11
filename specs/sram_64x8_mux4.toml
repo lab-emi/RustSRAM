@@ -1,0 +1,8 @@
+# The first SRAM: 64 words of 8 bits, four words per row (16 rows, 32 columns).
+name = "sram_64x8_mux4"
+product = "sram"
+pdk = "ihp-sg13g2"
+words = 64
+width = 8
+ports = "1rw"
+column_mux = 4

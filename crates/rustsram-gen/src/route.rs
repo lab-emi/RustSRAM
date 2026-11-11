@@ -240,6 +240,15 @@ impl Router {
         Ok(())
     }
 
+    /// Closes a node to every net, unless a net owns it already. As with a claimed node,
+    /// its track neighbours are closed to the nets that do not own them.
+    pub fn block(&mut self, layer: u32, ix: u32, iy: u32) {
+        let id = self.grid.id(layer, ix, iy) as usize;
+        if self.hard[id] == 0 {
+            self.hard[id] = u32::MAX;
+        }
+    }
+
     fn blocked(&self, node: u32, net: u32) -> bool {
         let foreign = |n: u32| {
             let h = self.hard[n as usize];

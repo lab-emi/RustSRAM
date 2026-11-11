@@ -3,6 +3,7 @@
 //!
 //! * [`netlist`]: instances, nets, ports and floorplan zones.
 //! * [`regfile`]: the logic of a register file from standard cells.
+//! * [`sram`]: the logic of an SRAM around an array of bitcells.
 //! * [`place`]: structured placement with fillers.
 //! * [`access`]: where a cell pin can be reached from the routing grid.
 //! * [`route`]: the track-grid router.
@@ -14,6 +15,7 @@ pub mod physical;
 pub mod place;
 pub mod regfile;
 pub mod route;
+pub mod sram;
 
 /// Errors of a generator.
 #[derive(Debug, thiserror::Error)]

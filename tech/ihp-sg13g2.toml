@@ -14,6 +14,7 @@ version = "v0.3.0"
 revision = "5cccb161f7492697cfa52eb14dc03beb00bdca9e"
 
 [pdk.files]
+"libs.ref/sg13g2_sram/gds/RM_IHPSG13_1P_64x64_c2_bm_bist.gds" = "5c572cd0e1e62c5364c9d9f8e7e906df2ff5b8267f1c2b7d04fdfa4a450c7607"
 "libs.ref/sg13g2_stdcell/lef/sg13g2_stdcell.lef" = "c9bbc02d0c2cba3b15cd89a208750d25de882f02a2927ae78ba6422109fb01d0"
 "libs.ref/sg13g2_stdcell/lef/sg13g2_tech.lef" = "a12fecdead5721dc3bd14fb75bd0915c61afba064e38af8c7b69d59d9da05080"
 "libs.ref/sg13g2_stdcell/gds/sg13g2_stdcell.gds" = "6ee92931ad70eeb8f79ca89fe0d4f38892d9e7e14d1a1b21bfb7118e55bf232f"
@@ -171,6 +172,11 @@ spice = "libs.ref/sg13g2_stdcell/spice/sg13g2_stdcell.spice"
 verilog = ["libs.ref/sg13g2_stdcell/verilog/sg13g2_udp.v", "libs.ref/sg13g2_stdcell/verilog/sg13g2_stdcell.v"]
 liberty = "libs.ref/sg13g2_stdcell/lib/sg13g2_stdcell_{corner}.lib"
 fillers = [[8, "sg13g2_fill_8"], [4, "sg13g2_fill_4"], [2, "sg13g2_fill_2"], [1, "sg13g2_fill_1"]]
+# Where a row ends over a longer row below whose well side is up, the well of the lower
+# row is drawn 0.5 um above the shared rail. The cells' own well ends 0.39 um above it, and
+# the well ties reach 0.15 um above it: the exposed end of the upper well would be 0.24 um
+# from a tie, and rule NW.d (0.31 um) of the maximal deck reports that corner.
+well_cap = ["NWell", 500]
 
 [stdcells.roles]
 # The latch with a reset is two sites narrower than the one without; its reset is tied off.
@@ -194,6 +200,12 @@ nor2 = { cell = "sg13g2_nor2_1", pins = { a = "A", b = "B", y = "Y" } }
 nor3 = { cell = "sg13g2_nor3_1", pins = { a = "A", b = "B", c = "C", y = "Y" } }
 nor4 = { cell = "sg13g2_nor4_1", pins = { a = "A", b = "B", c = "C", d = "D", y = "Y" } }
 mux2 = { cell = "sg13g2_mux2_1", pins = { a0 = "A0", a1 = "A1", s = "S", x = "X" } }
+# For the periphery of SRAM macros.
+inv16 = { cell = "sg13g2_inv_16", pins = { a = "A", y = "Y" } }
+aoi21 = { cell = "sg13g2_a21oi_1", pins = { a1 = "A1", a2 = "A2", b1 = "B1", y = "Y" } }
+nor2b = { cell = "sg13g2_nor2b_1", pins = { a = "A", b_n = "B_N", y = "Y" } }
+einv = { cell = "sg13g2_einvn_2", pins = { a = "A", enable_n = "TE_B", z = "Z" } }
+delay1 = { cell = "sg13g2_dlygate4sd1_1", pins = { a = "A", x = "X" }, sim_delay_ps = 200 }
 tiehi = { cell = "sg13g2_tiehi", pins = { y = "L_HI" } }
 tielo = { cell = "sg13g2_tielo", pins = { y = "L_LO" } }
 
@@ -308,3 +320,59 @@ lvs_mismatch = "Netlists don't match"
 density = "libs.tech/klayout/tech/drc/rule_decks/density.drc"
 antenna = "libs.tech/klayout/tech/drc/rule_decks/antenna.drc"
 maximal = "libs.tech/klayout/tech/drc/rule_decks/sg13g2_maximal.drc"
+
+# The bitcell kit inside the PDK's prebuilt memories: blocks of 16 rows by 2 columns of a
+# six-transistor cell with well taps above and below, a cell that ends the word lines, and a
+# cell of Metal4 supply straps. An array of these blocks that RustSRAM generated passed the
+# DRC decks and LVS with its controls rejected (docs/phase0.md), so the kit is reused.
+# Every cell has three marker resistors: one on each bitline and one on the word line.
+[bitcell_kit]
+gds = "libs.ref/sg13g2_sram/gds/RM_IHPSG13_1P_64x64_c2_bm_bist.gds"
+block = "RM_IHPSG13_1P_BITKIT_16x2_SRAM"
+edge = "RM_IHPSG13_1P_BITKIT_16x2_EDGE_LR"
+power = "RM_IHPSG13_1P_BITKIT_16x2_POWER_ramblk"
+power_blocks = 2
+block_rows = 16
+block_columns = 2
+block_pitch = [5620, 18140]
+row_pitch = 1070
+block_box = [-150, -1435, 5770, 17485]
+edge_width = 1610
+bitline_layer = "Metal2"
+bitlines = [
+  { side = "true", column = 0, x = 905 },
+  { side = "complement", column = 0, x = 1905 },
+  { side = "complement", column = 1, x = 3715 },
+  { side = "true", column = 1, x = 4715 },
+]
+bitline_end = -1410
+wordline_layer = "Metal3"
+wordline_end = -1505
+strap_layer = "Metal4"
+straps = [
+  { supply = "ground", x0 = 160, x1 = 2970 },
+  { supply = "power", x0 = 5780, x1 = 8590 },
+]
+strap_span = [-1410, 17485]
+wordline_load_f = 1.6e-15
+cell_subckt = "rustsram_kit_bitcell"
+cell_netlist = """
+.SUBCKT rustsram_kit_bitcell BLC_BOT BLC_TOP BLT_BOT BLT_TOP LWL RWL VDD VSS
+MN0 NC NT VSS VSS sg13_lv_nmos m=1 w=300.0n l=130.00n ng=1
+MN1 NT NC VSS VSS sg13_lv_nmos m=1 w=300.0n l=130.00n ng=1
+MN3 NC RWL BLC_TOP VSS sg13_lv_nmos m=1 w=300.0n l=130.00n ng=1
+MN2 BLT_BOT LWL NT VSS sg13_lv_nmos m=1 w=300.0n l=130.00n ng=1
+MP1 NT NC VDD VDD sg13_lv_pmos m=1 w=150.00n l=130.00n ng=1
+MP0 NC NT VDD VDD sg13_lv_pmos m=1 w=150.00n l=130.00n ng=1
+R1 BLC_BOT BLC_TOP 0.264 res_metal2 w=2e-07 l=6e-07
+R0 BLT_BOT BLT_TOP 0.264 res_metal2 w=2e-07 l=6e-07
+R2 RWL LWL 0.264 res_metal3 w=2e-07 l=6e-07
+.ENDS
+"""
+edge_subckt = "rustsram_kit_edge"
+edge_netlist = """
+.SUBCKT rustsram_kit_edge LWL VDD VSS
+MN1 VSS LWL VSS VSS sg13_lv_nmos m=1 w=300.0n l=130.00n ng=1
+MN0 VSS FLOAT VSS VSS sg13_lv_nmos m=1 w=300.0n l=130.00n ng=1
+.ENDS
+"""

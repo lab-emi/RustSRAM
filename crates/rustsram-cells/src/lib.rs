@@ -15,9 +15,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use rustsram_tech::{Dbu, Rect, Tech};
+use rustsram_tech::{ArrayGeometry, Dbu, Orient, Point, Rect, Tech, Trans};
 
-pub use layout::{Cell, CellId, Geometry, Inst, Label, Library, Shape};
+pub use layout::{Array, Cell, CellId, Geometry, Inst, Label, Library, Shape};
 pub use lef::{LefMacro, LefPin, PinDir, PinUse};
 
 /// Errors of loading leaf cells.
@@ -162,6 +162,56 @@ impl LeafLibrary {
     /// Names of all cells.
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.cells.keys().map(String::as_str)
+    }
+}
+
+/// The cells of a PDK's bitcell kit.
+#[derive(Debug)]
+pub struct KitLibrary {
+    /// Layouts of the kit cells and everything else in the kit's stream.
+    pub layout: Library,
+}
+
+impl KitLibrary {
+    /// Loads the kit a technology describes from the PDK installed at `pdk_root`.
+    pub fn load(tech: &Tech, pdk_root: &Path) -> Result<Self, CellError> {
+        let kit = tech.bitcell_kit.as_ref().ok_or_else(|| CellError::Cell { cell: String::new(), message: format!("{} describes no bitcell kit", tech.name) })?;
+        let path = pdk_root.join(&kit.gds);
+        let (layout, units) = gds::read_file(&path, GDS_BUDGET).map_err(|source| CellError::Gds { path: path.display().to_string(), source })?;
+        let expected = 1e-6 / tech.dbu_per_um as f64;
+        if (units.meters_per_dbu - expected).abs() > expected * 1e-9 {
+            return Err(CellError::Cell { cell: String::new(), message: format!("GDS database unit {} m differs from the technology's {expected} m", units.meters_per_dbu) });
+        }
+        for name in [&kit.block, &kit.edge, &kit.power] {
+            if layout.id(name).is_none() {
+                return Err(CellError::Cell { cell: name.clone(), message: format!("not in {}", path.display()) });
+            }
+        }
+        Ok(Self { layout })
+    }
+
+    /// Adds the array cell `name` of the given geometry to `target`, with the kit cells it
+    /// places, and returns it. The origin of the array is the origin of its first block.
+    ///
+    /// Blocks tile at the kit's pitch; an edge cell ends every row of blocks on the left
+    /// and, mirrored, on the right; power cells cover the blocks in groups from the left.
+    pub fn add_array(&self, tech: &Tech, target: &mut Library, name: &str, geometry: &ArrayGeometry) -> Result<CellId, CellError> {
+        let kit = tech.bitcell_kit.as_ref().ok_or_else(|| CellError::Cell { cell: name.to_string(), message: "no bitcell kit".into() })?;
+        if target.id(name).is_some() {
+            return Err(CellError::Cell { cell: name.to_string(), message: "already in the layout".into() });
+        }
+        let mut import = |cell: &str| target.import(&self.layout, cell).ok_or_else(|| CellError::Cell { cell: cell.to_string(), message: "not in the kit".into() });
+        let (block, edge, power) = (import(&kit.block)?, import(&kit.edge)?, import(&kit.power)?);
+        let [nx, ny] = geometry.blocks;
+        let [px, py] = kit.block_pitch;
+        let rows = |cols: u32, col_step: Dbu| Some(Array { cols, rows: ny, col_step: Point::new(col_step, 0), row_step: Point::new(0, py) });
+        let mut cell = Cell::new(name);
+        cell.insts.push(Inst { cell: block, trans: Trans::shift(0, 0), array: rows(nx, px) });
+        cell.insts.push(Inst { cell: edge, trans: Trans::shift(0, 0), array: rows(1, px) });
+        cell.insts.push(Inst { cell: edge, trans: Trans::new(Orient::FN, px * nx as Dbu, 0), array: rows(1, px) });
+        let groups = nx / kit.power_blocks;
+        cell.insts.push(Inst { cell: power, trans: Trans::shift(0, 0), array: rows(groups, px * kit.power_blocks as Dbu) });
+        Ok(target.add(cell))
     }
 }
 

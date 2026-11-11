@@ -5,9 +5,10 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use rustsram_cells::LeafLibrary;
-use rustsram_gen::physical::{Macro, PhysicalOptions, implement};
+use rustsram_cells::{KitLibrary, LeafLibrary};
+use rustsram_gen::physical::{Macro, PhysicalOptions, implement, implement_sram};
 use rustsram_gen::regfile::{self, RegfileOptions};
+use rustsram_gen::sram::{self, SramOptions};
 use rustsram_spec::manifest::{FileRecord, PdkRecord};
 use rustsram_spec::{CheckRecord, Manifest, MemorySpec, Product};
 use rustsram_tech::{Tech, sha256_bytes};
@@ -63,7 +64,11 @@ pub fn compile(spec: &MemorySpec, tech: &Tech, cells: &LeafLibrary, pdk_root: &P
             let rf = regfile::build(spec, tech, RegfileOptions::default()).map_err(|e| FlowError::Failed(e.to_string()))?;
             implement(rf, tech, cells, &PhysicalOptions::default()).map_err(|e| FlowError::Failed(e.to_string()))?
         }
-        Product::Sram => return Err(FlowError::Unsupported("SRAM macros are not built by this version; register files are".into())),
+        Product::Sram => {
+            let sram = sram::build(spec, tech, SramOptions::default()).map_err(|e| FlowError::Failed(e.to_string()))?;
+            let kit = KitLibrary::load(tech, pdk_root).map_err(|e| FlowError::Failed(e.to_string()))?;
+            implement_sram(sram, tech, cells, &kit, &PhysicalOptions::default()).map_err(|e| FlowError::Failed(e.to_string()))?
+        }
     };
     let views = rustsram_views::build(spec, &layout, tech, cells, pdk_root).map_err(|e| FlowError::Failed(e.to_string()))?;
     let names = rustsram_views::file_names(&layout.name);

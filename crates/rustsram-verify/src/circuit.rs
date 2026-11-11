@@ -104,7 +104,7 @@ pub fn parse_vectors(text: &str, design: &Design) -> Result<Vectors, String> {
 pub fn vectors(spec: &MemorySpec, design: &Design, dir: &Path, cycles: u32, seed: u32, words: Option<&[u32]>) -> Result<Vectors, ToolError> {
     fs::create_dir_all(dir).map_err(io)?;
     let reference = format!("{}_model", spec.name);
-    fs::write(dir.join("model.v"), verilog::behavioral(spec, design, &reference)).map_err(io)?;
+    fs::write(dir.join("model.v"), crate::logic::model(spec, design, &reference)).map_err(io)?;
     fs::write(dir.join("vectors_tb.v"), verilog::vector_testbench(spec, design, &reference, cycles, seed, words)).map_err(io)?;
     let args: Vec<String> = ["-g2005", "-o", "vectors.vvp", "-s", "tb", "model.v", "vectors_tb.v"].iter().map(|s| s.to_string()).collect();
     tools::run("iverilog", &args, dir, &dir.join("iverilog.log"), Limits::SMALL)?;

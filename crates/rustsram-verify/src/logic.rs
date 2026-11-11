@@ -11,8 +11,8 @@ use std::fs;
 use std::path::Path;
 
 use rustsram_cells::{LeafLibrary, PinDir};
-use rustsram_gen::netlist::Design;
-use rustsram_spec::{CheckRecord, CheckStatus, MemorySpec};
+use rustsram_gen::netlist::{BlockKind, Design};
+use rustsram_spec::{CheckRecord, CheckStatus, MemorySpec, Product};
 use rustsram_tech::Tech;
 use rustsram_views::verilog;
 
@@ -60,20 +60,38 @@ pub fn simulate(
     let reference = format!("{}_model", spec.name);
     fs::write(dir.join("cells_delayed.v"), verilog::delayed_cells(design, "__d", &delay_ps, &pins)).map_err(io)?;
     fs::write(dir.join("gates.v"), verilog::structural(design, &dut, "__d")).map_err(io)?;
-    fs::write(dir.join("model.v"), verilog::behavioral(spec, design, &reference)).map_err(io)?;
+    fs::write(dir.join("model.v"), model(spec, design, &reference)).map_err(io)?;
+    // Hard blocks are simulated by logic models of their own.
+    let mut blocks = String::new();
+    for block in &design.blocks {
+        match block.kind {
+            BlockKind::BitcellArray { rows, columns, reference_columns } => {
+                blocks.push_str(&verilog::array_model(&block.cell, rows, columns, reference_columns, &tech.stdcells.power, &tech.stdcells.ground, verilog::ARRAY_PULL_PS));
+            }
+        }
+    }
+    fs::write(dir.join("blocks.v"), blocks).map_err(io)?;
     // 40 ns period: far above the nominal delays, so only the order of events matters.
     fs::write(dir.join("tb.v"), verilog::testbench(spec, design, &dut, &reference, cycles, 40_000, seed)).map_err(io)?;
     let mut args: Vec<String> = vec!["-g2005".into(), "-o".into(), "sim.vvp".into(), "-s".into(), "tb".into()];
     for file in &tech.stdcells.verilog {
         args.push(pdk_root.join(file).display().to_string());
     }
-    for file in ["cells_delayed.v", "gates.v", "model.v", "tb.v"] {
+    for file in ["cells_delayed.v", "gates.v", "blocks.v", "model.v", "tb.v"] {
         args.push(file.into());
     }
     tools::run("iverilog", &args, dir, &dir.join("iverilog.log"), Limits::SMALL)?;
     let run = tools::run("vvp", &["-n".into(), "sim.vvp".into()], dir, &dir.join("vvp.log"), Limits::SMALL)?;
     let text = fs::read_to_string(&run.log).map_err(io)?;
     parse_result(&text).ok_or_else(|| ToolError::Failed { tool: "vvp".into(), status: 0, log: run.log })
+}
+
+/// The behavioural model of `spec`.
+pub fn model(spec: &MemorySpec, design: &Design, module: &str) -> String {
+    match spec.product {
+        Product::Regfile => verilog::behavioral(spec, design, module),
+        Product::Sram => verilog::sram_behavioral(spec, design, module),
+    }
 }
 
 /// Simulates the flip-flop RTL of `spec` against its behavioural model for `cycles` random
@@ -102,28 +120,28 @@ fn parse_result(text: &str) -> Option<SimCount> {
     Some(SimCount { checks: field("checks=")?, mismatches: field("mismatches=")? })
 }
 
-/// A copy of the design with one read gate's inputs exchanged for another word's stored
-/// bit: a single-instance defect that a random test must notice.
+/// A copy of the design with one small wiring defect that a random test must notice.
+///
+/// * Register file: the outputs of the first and the last storage cell are crossed.
+/// * SRAM: the two write drivers of the first column are crossed, so that column stores the
+///   complement of what is written and reads back wrong.
 pub fn defect_control(design: &Design) -> Option<Design> {
     let mut broken = design.clone();
-    // Swap the data inputs of the first two storage cells that have distinct inputs.
-    let latches: Vec<usize> = broken
-        .insts
-        .iter()
-        .enumerate()
-        .filter(|(_, i)| i.name.starts_with("u_bit_"))
-        .map(|(i, _)| i)
-        .collect();
-    let (&first, &last) = (latches.first()?, latches.last()?);
+    let (first, last, pin) = if design.blocks.is_empty() {
+        let latches: Vec<usize> = broken.insts.iter().enumerate().filter(|(_, i)| i.name.starts_with("u_bit_")).map(|(i, _)| i).collect();
+        (*latches.first()?, *latches.last()?, "Q")
+    } else {
+        let find = |name: &str| broken.insts.iter().position(|i| i.name == name);
+        (find("u_dt0")?, find("u_dc0")?, "Z")
+    };
     if first == last {
         return None;
     }
-    // Cross the outputs: each storage cell drives the other's readers.
-    let q_first = broken.insts[first].pins.iter().position(|(p, _)| p == "Q")?;
-    let q_last = broken.insts[last].pins.iter().position(|(p, _)| p == "Q")?;
-    let (a, b) = (broken.insts[first].pins[q_first].1, broken.insts[last].pins[q_last].1);
-    broken.insts[first].pins[q_first].1 = b;
-    broken.insts[last].pins[q_last].1 = a;
+    let p_first = broken.insts[first].pins.iter().position(|(p, _)| p == pin)?;
+    let p_last = broken.insts[last].pins.iter().position(|(p, _)| p == pin)?;
+    let (a, b) = (broken.insts[first].pins[p_first].1, broken.insts[last].pins[p_last].1);
+    broken.insts[first].pins[p_first].1 = b;
+    broken.insts[last].pins[p_last].1 = a;
     Some(broken)
 }
 
