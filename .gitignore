@@ -5,6 +5,12 @@
 .DS_Store
 __pycache__/
 *.py[cod]
+AGENTS.md
+HANDOFF.md
 
 # Run directories of the prebuilt-macro baseline (netlists and waveforms, gigabytes).
 /bench/prebuilt/runs/
+
+# Run directories and generated configs of the scoreboard of compiled macros.
+/bench/scoreboard/runs/
+/bench/scoreboard/cfg/

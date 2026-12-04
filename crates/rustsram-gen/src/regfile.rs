@@ -99,9 +99,17 @@ impl Fan {
 pub(crate) struct Builder<'a> {
     pub(crate) d: Design,
     pub(crate) tech: &'a Tech,
+    /// Put between `u_` or `n_` and the name of every instance and net made through the
+    /// builder: the logic of one port of a memory with several is built with its own.
+    pub(crate) prefix: String,
 }
 
 impl Builder<'_> {
+    /// The net `n_<prefix><name>`.
+    pub(crate) fn named(&mut self, name: &str) -> NetId {
+        self.d.net(&format!("n_{}{name}", self.prefix))
+    }
+
     /// Places a cell of `role` and connects its role pins.
     pub(crate) fn cell(
         &mut self,
@@ -130,8 +138,44 @@ impl Builder<'_> {
                 binding.pins.len()
             )));
         }
-        self.d
-            .inst(format!("u_{name}"), &binding.cell.clone(), zone, pins);
+        // Inputs of the cell that the role does not use: each gets a tie cell of its own
+        // beside the cell.
+        let cell = binding.cell.clone();
+        for (pin, level) in binding.tied.clone() {
+            let tie_role = match level.as_str() {
+                "low" => "tielo",
+                "high" => "tiehi",
+                other => {
+                    return Err(GenError::Tech(format!(
+                        "role {role}: pin {pin} tied to `{other}`, expected low or high"
+                    )));
+                }
+            };
+            let tie = self
+                .tech
+                .role(tie_role)
+                .map_err(|e| GenError::Tech(e.to_string()))?;
+            let out = tie.pins.get("y").cloned().ok_or_else(|| {
+                GenError::Tech(format!("role {tie_role} has no pin y in the description"))
+            })?;
+            let tie_cell = tie.cell.clone();
+            let tag = format!("{name}_tie_{}", pin.to_lowercase());
+            let net = self.named(&tag);
+            self.d.inst(
+                format!("u_{}{tag}", self.prefix),
+                &tie_cell,
+                zone,
+                vec![(out, net)],
+            );
+            pins.push((pin, net));
+        }
+        let _ = &cell;
+        self.d.inst(
+            format!("u_{}{name}", self.prefix),
+            &binding.cell.clone(),
+            zone,
+            pins,
+        );
         Ok(())
     }
 
@@ -144,7 +188,7 @@ impl Builder<'_> {
         name: &str,
         inputs: &[NetId],
     ) -> Result<NetId, GenError> {
-        let out = self.d.net(&format!("n_{name}"));
+        let out = self.named(name);
         let names = ["a", "b", "c", "d"];
         let mut conns: Vec<(&str, NetId)> = inputs
             .iter()
@@ -419,6 +463,7 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: RegfileOptions) -> Result<
     let mut b = Builder {
         d: Design::new(&spec.name, &tech.stdcells.power, &tech.stdcells.ground),
         tech,
+        prefix: String::new(),
     };
 
     let corner = Zone::Corner;

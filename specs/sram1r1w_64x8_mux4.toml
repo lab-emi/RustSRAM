@@ -1,0 +1,8 @@
+# One write port and one read port on the PDK's two-port bitcell kit.
+name = "sram1r1w_64x8_mux4"
+product = "sram"
+pdk = "ihp-sg13g2"
+words = 64
+width = 8
+ports = "1r1w"
+column_mux = 4

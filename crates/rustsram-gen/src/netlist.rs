@@ -142,14 +142,17 @@ pub struct Block {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlockKind {
     /// An array of bitcells: pins `BLT_c`, `BLC_c` for each column, `WL_r` for each row,
-    /// then the supplies.
+    /// then the supplies. With two ports per cell the lines of the first port come first,
+    /// named `A_BLT_c`, `A_BLC_c`, `B_BLT_c`, `B_BLC_c`, `A_WL_r`, `B_WL_r`.
     BitcellArray {
-        /// Word lines.
+        /// Rows of cells.
         rows: u32,
         /// Data columns.
         columns: u32,
         /// Reference columns after the data columns; their cells are never written.
         reference_columns: u32,
+        /// Ports of a cell: 1 or 2.
+        ports: u32,
     },
 }
 

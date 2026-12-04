@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use rustsram_gen::netlist::{Design, PortDir, PortKind};
-use rustsram_spec::{MemorySpec, Product, WriteMask};
+use rustsram_spec::{MemorySpec, Ports, Product, WriteMask};
 
 /// Ports of a design grouped into scalars and buses, in interface order, without supplies.
 /// Each entry is `(name, direction, width)`, with width `None` for a scalar.
@@ -50,6 +50,33 @@ fn port_decls(ports: &[(String, PortDir, Option<u32>)]) -> String {
 /// The gate-level netlist of a design. Cells are instantiated as `<cell><cell_suffix>`;
 /// the suffix is empty for the delivered view.
 pub fn structural(design: &Design, module_name: &str, cell_suffix: &str) -> String {
+    structural_scaled(design, module_name, cell_suffix, None)
+}
+
+/// A factor between `1 - spread` and `1 + spread` that depends only on `name` and `seed`.
+pub fn delay_factor(name: &str, seed: u32, spread: f64) -> f64 {
+    // FNV-1a over the seed and the name, then one round of mixing.
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in seed.to_le_bytes().iter().chain(name.as_bytes()) {
+        h ^= u64::from(*byte);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    h ^= h >> 33;
+    let unit = (h >> 11) as f64 / (1u64 << 53) as f64;
+    1.0 + spread * (2.0 * unit - 1.0)
+}
+
+/// [`structural`] for the wrappers of [`delayed_cells`], with the output delay of every
+/// instance scaled by its own factor when `scatter` gives a seed and a spread: a netlist
+/// whose function depends on two paths arriving in a certain order then shows it.
+pub fn structural_scaled(
+    design: &Design,
+    module_name: &str,
+    cell_suffix: &str,
+    scatter: Option<(u32, f64)>,
+) -> String {
     let ports = interface(design);
     let mut s = String::new();
     writeln!(
@@ -73,9 +100,15 @@ pub fn structural(design: &Design, module_name: &str, cell_suffix: &str) -> Stri
             .iter()
             .map(|(pin, net)| format!(".{pin}({})", design.nets[net.0 as usize]))
             .collect();
+        let scale = match scatter {
+            Some((seed, spread)) => {
+                format!(" #(.SCALE({:.4}))", delay_factor(&inst.name, seed, spread))
+            }
+            None => String::new(),
+        };
         writeln!(
             s,
-            "  {}{cell_suffix} {} ({});",
+            "  {}{cell_suffix}{scale} {} ({});",
             inst.cell,
             inst.name,
             conns.join(", ")
@@ -94,34 +127,53 @@ pub fn structural(design: &Design, module_name: &str, cell_suffix: &str) -> Stri
     s
 }
 
-/// Wrappers `<cell><suffix>` around the library cells of a design that delay every output
-/// by a nominal time, so that a gate-level simulation orders events as the circuit does.
-/// `delay_ps` gives the delay per library cell; `outputs` the output pins per cell.
+/// Direction of a cell pin in a delayed wrapper.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WrapDir {
+    /// An input, passed through.
+    In,
+    /// An output, delayed.
+    Out,
+    /// A bidirectional pin (a switch of a drawn cell), passed through undelayed.
+    InOut,
+}
+
+/// Wrappers around every cell type of `design` that delay its outputs by the cell's nominal
+/// delay (scaled per instance by the `SCALE` parameter); inputs and bidirectional pins pass
+/// through.
 pub fn delayed_cells(
     design: &Design,
     suffix: &str,
     delay_ps: &BTreeMap<String, u32>,
-    pins: &BTreeMap<String, Vec<(String, bool)>>,
+    pins: &BTreeMap<String, Vec<(String, WrapDir)>>,
 ) -> String {
     let mut s = String::from("`timescale 1ps/1ps\n");
     for cell in design.cell_counts().keys() {
         let cell_pins = &pins[cell];
         let names: Vec<&str> = cell_pins.iter().map(|p| p.0.as_str()).collect();
         writeln!(s, "module {cell}{suffix} ({});", names.join(", ")).unwrap();
+        writeln!(s, "  parameter real SCALE = 1.0;").unwrap();
         let mut conns = Vec::new();
-        for (pin, is_output) in cell_pins {
-            if *is_output {
-                writeln!(s, "  output {pin};\n  wire {pin}__u;").unwrap();
-                writeln!(
-                    s,
-                    "  assign #{} {pin} = {pin}__u;",
-                    delay_ps.get(cell).copied().unwrap_or(100)
-                )
-                .unwrap();
-                conns.push(format!(".{pin}({pin}__u)"));
-            } else {
-                writeln!(s, "  input {pin};").unwrap();
-                conns.push(format!(".{pin}({pin})"));
+        for (pin, dir) in cell_pins {
+            match dir {
+                WrapDir::Out => {
+                    writeln!(s, "  output {pin};\n  wire {pin}__u;").unwrap();
+                    writeln!(
+                        s,
+                        "  assign #({} * SCALE) {pin} = {pin}__u;",
+                        delay_ps.get(cell).copied().unwrap_or(100)
+                    )
+                    .unwrap();
+                    conns.push(format!(".{pin}({pin}__u)"));
+                }
+                WrapDir::In => {
+                    writeln!(s, "  input {pin};").unwrap();
+                    conns.push(format!(".{pin}({pin})"));
+                }
+                WrapDir::InOut => {
+                    writeln!(s, "  inout {pin};").unwrap();
+                    conns.push(format!(".{pin}({pin})"));
+                }
             }
         }
         writeln!(s, "  {cell} u ({});\nendmodule", conns.join(", ")).unwrap();
@@ -240,6 +292,9 @@ pub fn behavioral(spec: &MemorySpec, design: &Design, module_name: &str) -> Stri
 /// puts the addressed word on the output, where it stays until the next read.
 pub fn sram_behavioral(spec: &MemorySpec, design: &Design, module_name: &str) -> String {
     assert_eq!(spec.product, Product::Sram, "behavioural model of an SRAM");
+    if spec.ports != Ports::Rw1 {
+        return sram_behavioral_two(spec, design, module_name);
+    }
     let org = spec.organisation();
     let (words, width) = (spec.words, spec.width);
     let granule = spec.write_mask.granule(width);
@@ -313,6 +368,45 @@ pub fn array_model(
     ground: &str,
     pull_ps: u32,
 ) -> String {
+    array_model_ports(
+        module_name,
+        rows,
+        columns,
+        reference_columns,
+        1,
+        power,
+        ground,
+        pull_ps,
+    )
+}
+
+/// [`array_model`] for cells with `ports` ports (1 or 2). With two, the lines of a port
+/// carry its prefix (`A_BLT_c`, `B_WL_r`); a cell shows its value on the bitlines of every
+/// port whose word line is high and takes the value either port drives. A cell that the
+/// two ports drive to different values at once ends at 0: one of the two states a real
+/// cell would take, chosen so that the simulation does not drown in unknowns.
+#[allow(clippy::too_many_arguments)]
+pub fn array_model_ports(
+    module_name: &str,
+    rows: u32,
+    columns: u32,
+    reference_columns: u32,
+    ports: u32,
+    power: &str,
+    ground: &str,
+    pull_ps: u32,
+) -> String {
+    if ports == 2 {
+        return array_model_two(
+            module_name,
+            rows,
+            columns,
+            reference_columns,
+            power,
+            ground,
+            pull_ps,
+        );
+    }
     let mut s = String::from("`timescale 1ps/1ps\n");
     writeln!(s, "// Logic model of the bitcell array {module_name}. Generated by RustSRAM; not a timing model.").unwrap();
     s.push_str(
@@ -358,6 +452,109 @@ pub fn array_model(
         for c in 0..total {
             let init = if c >= columns { (r + c) % 2 } else { 2 };
             writeln!(s, "  rustsram_bitcell #(.INIT({init}), .PULL({pull_ps})) b{r}_{c} (.BLT(BLT_{c}), .BLC(BLC_{c}), .WL(WL_{r}));").unwrap();
+        }
+    }
+    s.push_str("endmodule\n");
+    s
+}
+
+fn array_model_two(
+    module_name: &str,
+    rows: u32,
+    columns: u32,
+    reference_columns: u32,
+    power: &str,
+    ground: &str,
+    pull_ps: u32,
+) -> String {
+    let mut s = String::from("`timescale 1ps/1ps\n");
+    writeln!(s, "// Logic model of the two-port bitcell array {module_name}. Generated by RustSRAM; not a timing model.").unwrap();
+    s.push_str(
+        "module rustsram_bitline_keeper (N);\n  inout N;\n  reg keep;\n  initial keep = 1'bx;\n  always @(N) if (N === 1'b0 || N === 1'b1) keep = N;\n  assign (weak1, weak0) N = keep;\nendmodule\n",
+    );
+    // One stored bit, two pairs of bitlines. A port writes when its word line is high and
+    // its bitlines are driven to opposite levels that differ from the stored bit; the
+    // cell's own pull on a bitline is weaker than a driver and does not count as one.
+    s.push_str("module rustsram_bitcell2 (A_BLT, A_BLC, A_WL, B_BLT, B_BLC, B_WL);\n  inout A_BLT, A_BLC, B_BLT, B_BLC;\n  input A_WL, B_WL;\n  parameter INIT = 2;\n  parameter PULL = 100;\n  reg q;\n");
+    s.push_str("  initial q = (INIT == 0) ? 1'b0 : (INIT == 1) ? 1'b1 : 1'bx;\n");
+    for p in ["A", "B"] {
+        writeln!(
+            s,
+            "  wire {p}_off = ({p}_WL === 1'b0);\n  wire {p}_on = ({p}_WL === 1'b1);"
+        )
+        .unwrap();
+        writeln!(s, "  assign (pull0, highz1) #(PULL) {p}_BLT = {p}_off ? 1'b1 : (q === 1'b1) ? 1'b1 : (q === 1'b0 && {p}_on) ? 1'b0 : 1'bx;").unwrap();
+        writeln!(s, "  assign (pull0, highz1) #(PULL) {p}_BLC = {p}_off ? 1'b1 : (q === 1'b0) ? 1'b1 : (q === 1'b1 && {p}_on) ? 1'b0 : 1'bx;").unwrap();
+        // A bitline that fell while the cell itself pulled it (the true line with a 0
+        // stored, the complement with a 1) is the cell's own read, not a write, also
+        // after the cell has flipped: a floating bitline has no driver to write with.
+        // Without this a port whose unselected columns float (the drawn periphery) and
+        // whose pair the cell had pulled to (0,1) "wrote" against the other port's write
+        // of the same cell's row-mate and won. A line that fell while the cell held the
+        // other value was driven, and writes.
+        writeln!(s, "  reg {p}_t_own = 1'b0, {p}_c_own = 1'b0;").unwrap();
+        writeln!(
+            s,
+            "  always @({p}_BLT) {p}_t_own = ({p}_BLT === 1'b0) && (q === 1'b0);"
+        )
+        .unwrap();
+        writeln!(
+            s,
+            "  always @({p}_BLC) {p}_c_own = ({p}_BLC === 1'b0) && (q === 1'b1);"
+        )
+        .unwrap();
+        writeln!(s, "  wire {p}_w0 = {p}_on && {p}_BLT === 1'b0 && {p}_BLC === 1'b1 && !{p}_t_own;\n  wire {p}_w1 = {p}_on && {p}_BLC === 1'b0 && {p}_BLT === 1'b1 && !{p}_c_own;").unwrap();
+    }
+    s.push_str("  always @(A_w0 or A_w1 or B_w0 or B_w1) begin\n");
+    // Two ports that write different values leave the cell in one state or the other;
+    // which one is not defined. The model takes 0, so that the logic around the array
+    // goes on working as the circuit would; the behavioural model calls the bit unknown.
+    s.push_str("    if ((A_w0 && B_w1) || (A_w1 && B_w0)) q = 1'b0;\n");
+    s.push_str("    else if ((A_w0 || B_w0) && q !== 1'b0) q = 1'b0;\n");
+    s.push_str("    else if ((A_w1 || B_w1) && q !== 1'b1) q = 1'b1;\n");
+    s.push_str("  end\nendmodule\n");
+    let total = columns + reference_columns;
+    let mut names: Vec<String> = Vec::new();
+    for p in ["A", "B"] {
+        for c in 0..total {
+            names.push(format!("{p}_BLT_{c}"));
+            names.push(format!("{p}_BLC_{c}"));
+        }
+    }
+    for p in ["A", "B"] {
+        for r in 0..rows {
+            names.push(format!("{p}_WL_{r}"));
+        }
+    }
+    writeln!(
+        s,
+        "module {module_name} ({}, {power}, {ground});",
+        names.join(", ")
+    )
+    .unwrap();
+    for p in ["A", "B"] {
+        for c in 0..total {
+            writeln!(s, "  inout {p}_BLT_{c}, {p}_BLC_{c};").unwrap();
+            writeln!(
+                s,
+                "  rustsram_bitline_keeper k{p}t{c} ({p}_BLT_{c});\n  rustsram_bitline_keeper k{p}c{c} ({p}_BLC_{c});"
+            )
+            .unwrap();
+        }
+        for r in 0..rows {
+            writeln!(s, "  input {p}_WL_{r};").unwrap();
+        }
+    }
+    writeln!(s, "  inout {power}, {ground};").unwrap();
+    for r in 0..rows {
+        for c in 0..total {
+            // Every cell powers up in a defined state, as a cell of the circuit does: a
+            // port that reads on every clock edge reads words before they are written,
+            // and an unknown cell would stop its self-timed control for good. The
+            // behavioural model calls such a word unknown, and it is not compared.
+            let init = (r + c) % 2;
+            let _ = columns;
+            writeln!(s, "  rustsram_bitcell2 #(.INIT({init}), .PULL({pull_ps})) b{r}_{c} (.A_BLT(A_BLT_{c}), .A_BLC(A_BLC_{c}), .A_WL(A_WL_{r}), .B_BLT(B_BLT_{c}), .B_BLC(B_BLC_{c}), .B_WL(B_WL_{r}));").unwrap();
         }
     }
     s.push_str("endmodule\n");
@@ -443,8 +640,8 @@ pub fn rtl(spec: &MemorySpec, design: &Design, module_name: &str) -> String {
 
 /// A testbench that drives `dut_module` and `ref_module` with the same random stimulus and
 /// counts the cycles in which any output differs. It first writes every word, so that no
-/// comparison depends on power-up state, and prints one line
-/// `RESULT checks=<n> mismatches=<m>` before finishing.
+/// comparison depends on power-up state (and, for an SRAM, reads every word back), and
+/// prints one line `RESULT checks=<n> mismatches=<m>` before finishing.
 pub fn testbench(
     spec: &MemorySpec,
     design: &Design,
@@ -472,9 +669,10 @@ pub fn testbench(
 /// (55 % of the period after the edge). Circuit simulations replay these vectors, so a
 /// transistor-level run and the gate-level run answer to the same stimulus and model.
 ///
-/// With `words`, the stimulus addresses only those words: it writes each of them once and
-/// then draws every read and write address from them. A circuit simulation of a large
-/// memory uses this to spend its cycles on reads that are compared.
+/// With `words`, the stimulus addresses only those words: it writes each of them once,
+/// reads each of them back (SRAM), and then draws every read and write address from them.
+/// A circuit simulation of a large memory uses this to spend its cycles on reads that are
+/// compared.
 pub fn vector_testbench(
     spec: &MemorySpec,
     design: &Design,
@@ -484,6 +682,116 @@ pub fn vector_testbench(
     words: Option<&[u32]>,
 ) -> String {
     bench(spec, design, None, ref_module, cycles, 40_000, seed, words)
+}
+
+/// A testbench that applies given values to `ref_module` and writes the vectors of
+/// [`vector_testbench`]: `rows[k]` lists, as `(port, Verilog literal)`, the inputs applied
+/// before the rising clock edge of cycle `k`; a port that a row does not name keeps its
+/// value (all zero before the first row names it). For stimuli that are meant, not drawn:
+/// a characterisation needs every output to switch in known cycles.
+pub fn directed_vector_testbench(
+    spec: &MemorySpec,
+    design: &Design,
+    ref_module: &str,
+    rows: &[Vec<(String, String)>],
+) -> String {
+    let period_ps = 40_000u32;
+    let ports = interface(design);
+    let mut s = String::from("`timescale 1ps/1ps\nmodule tb;\n");
+    for (name, dir, width) in &ports {
+        let range = width.map(|w| format!(" [{}:0]", w - 1)).unwrap_or_default();
+        if *dir == PortDir::Output {
+            writeln!(s, "  wire{range} {name}__ref;").unwrap();
+        } else {
+            writeln!(s, "  reg{range} {name} = 0;").unwrap();
+        }
+    }
+    let conn: Vec<String> = ports
+        .iter()
+        .map(|(name, dir, _)| {
+            if *dir == PortDir::Output {
+                format!(".{name}({name}__ref)")
+            } else {
+                format!(".{name}({name})")
+            }
+        })
+        .collect();
+    writeln!(s, "  {ref_module} ref_model ({});", conn.join(", ")).unwrap();
+    let clocks: Vec<&str> = design
+        .ports
+        .iter()
+        .filter(|p| p.kind == PortKind::Clock)
+        .map(|p| p.name.as_str())
+        .collect();
+    // Every clock is the same clock here; independent clocks are exercised in SPICE.
+    let clock = if spec.product == Product::Sram {
+        "CLK"
+    } else {
+        "WCLK"
+    };
+    writeln!(s, "  always #{} {clock} = ~{clock};", period_ps / 2).unwrap();
+    for other in clocks.iter().filter(|c| **c != clock) {
+        writeln!(s, "  always @({clock}) {other} = {clock};").unwrap();
+    }
+    writeln!(
+        s,
+        "  integer cycle;\n  task apply; input integer k; begin\n    case (k)"
+    )
+    .unwrap();
+    for (k, row) in rows.iter().enumerate() {
+        let set: Vec<String> = row
+            .iter()
+            .map(|(port, value)| format!("{port} = {value};"))
+            .collect();
+        writeln!(s, "      {k}: begin {} end", set.join(" ")).unwrap();
+    }
+    writeln!(s, "      default: ;\n    endcase\n  end endtask").unwrap();
+    let listed: Vec<&(String, PortDir, Option<u32>)> = ports
+        .iter()
+        .filter(|(name, _, _)| !clocks.contains(&name.as_str()))
+        .collect();
+    let format: Vec<String> = listed
+        .iter()
+        .map(|(name, _, _)| format!("{name}=%b"))
+        .collect();
+    let values: Vec<String> = listed
+        .iter()
+        .map(|(name, dir, _)| {
+            if *dir == PortDir::Output {
+                format!("{name}__ref")
+            } else {
+                name.clone()
+            }
+        })
+        .collect();
+    writeln!(s, "  initial begin\n    apply(0);").unwrap();
+    writeln!(
+        s,
+        "    for (cycle = 0; cycle < {}; cycle = cycle + 1) begin",
+        rows.len()
+    )
+    .unwrap();
+    writeln!(
+        s,
+        "      @(posedge {clock});\n      #{};",
+        period_ps * 55 / 100
+    )
+    .unwrap();
+    writeln!(
+        s,
+        "      $display(\"VEC %0d {}\", cycle, {});",
+        format.join(" "),
+        values.join(", ")
+    )
+    .unwrap();
+    writeln!(
+        s,
+        "      #{};\n      apply(cycle + 1);\n    end",
+        period_ps * 5 / 100
+    )
+    .unwrap();
+    writeln!(s, "    $finish;\n  end\nendmodule").unwrap();
+    s
 }
 
 /// A small set of words that exercises every address bit at both values: the first word,
@@ -498,6 +806,165 @@ pub fn focus_words(spec: &MemorySpec) -> Vec<u32> {
     words.sort_unstable();
     words.dedup();
     words
+}
+
+/// The behavioural model of an SRAM with two read/write ports `A` and `B`.
+///
+/// Each port works like the port of a one-port SRAM; of a memory with one write and one
+/// read port, `W_` only writes (an edge with `W_WE` high is a write) and `R_` only reads.
+/// What two accesses to one word do to
+/// each other is defined here, and nowhere else: accesses collide when they go to the
+/// same word and their clock edges are less than `COLLISION_PS` apart (0: only edges at
+/// the same instant; set it to the minimum clock period of the timing view).
+///
+/// * two reads: both get the word;
+/// * a read and a write: on the bits the write's mask selects, the read gets unknown
+///   values and the word holds unknown values afterwards (the bitline the read has
+///   discharged pulls on the cell that is being written); the other bits are read as
+///   stored and stay;
+/// * two writes: bits that only one of them selects are written; bits that both select
+///   become unknown, also when both write the same value.
+fn sram_behavioral_two(spec: &MemorySpec, design: &Design, module_name: &str) -> String {
+    let org = spec.organisation();
+    let (words, width) = (spec.words, spec.width);
+    let granule = spec.write_mask.granule(width);
+    let ports = interface(design);
+    let mut s = String::new();
+    writeln!(
+        s,
+        "// Behavioural model of {} ({} words x {} bits, {}). Generated by RustSRAM.",
+        spec.name, words, width, spec.ports
+    )
+    .unwrap();
+    writeln!(
+        s,
+        "// Not a timing model: see the Liberty views for timing. Two accesses to one word whose"
+    )
+    .unwrap();
+    writeln!(s, "// clock edges are less than COLLISION_PS apart collide. A read against a write: the bits the").unwrap();
+    writeln!(s, "// write selects are unknown in the read data and in the word afterwards. Two writes: the bits").unwrap();
+    writeln!(
+        s,
+        "// both select become unknown. Two reads do not disturb each other."
+    )
+    .unwrap();
+    let names: Vec<&str> = ports.iter().map(|p| p.0.as_str()).collect();
+    writeln!(s, "module {module_name} ({});", names.join(", ")).unwrap();
+    s.push_str(&port_decls(&ports));
+    writeln!(s, "  parameter COLLISION_PS = 0;").unwrap();
+    writeln!(s, "  reg [{}:0] mem [0:{}];", width - 1, words - 1).unwrap();
+    let w = width - 1;
+    let a = org.addr_bits.max(1) - 1;
+    // The ports: name, whether it reads, whether it writes.
+    let plan: [(&str, bool, bool); 2] = if spec.ports == Ports::Rw2 {
+        [("A", true, true), ("B", true, true)]
+    } else {
+        [("W", false, true), ("R", true, false)]
+    };
+    for (p, _, writes) in plan {
+        let l = p.to_lowercase();
+        writeln!(s, "  reg [{w}:0] {l}_q;").unwrap();
+        if !writes {
+            writeln!(s, "  wire [{w}:0] {l}_bits = {width}'b0;").unwrap();
+        } else if org.mask_bits > 0 {
+            let parts: Vec<String> = (0..org.mask_bits)
+                .rev()
+                .map(|g| format!("{{{granule}{{{p}_MASK[{g}]}}}}"))
+                .collect();
+            writeln!(s, "  wire [{w}:0] {l}_bits = {{{}}};", parts.join(", ")).unwrap();
+        } else {
+            writeln!(s, "  wire [{w}:0] {l}_bits = {{{width}{{1'b1}}}};").unwrap();
+        }
+        // What the last access of the port was: when, where, which bits, a write or not.
+        writeln!(s, "  realtime {l}_t;\n  reg {l}_seen;\n  reg {l}_wrote;\n  reg [{a}:0] {l}_addr;\n  reg [{w}:0] {l}_sel;\n  reg [{w}:0] {l}_din;\n  event {l}_access;").unwrap();
+        writeln!(s, "  initial {l}_seen = 1'b0;").unwrap();
+    }
+    for (index, (p, reads, writes)) in plan.into_iter().enumerate() {
+        let o = plan[1 - index].0;
+        let (l, m) = (p.to_lowercase(), o.to_lowercase());
+        let enabled = if !reads {
+            format!("{p}_WE === 1'b1")
+        } else if spec.chip_enable {
+            format!("{p}_CE === 1'b1")
+        } else {
+            "1'b1".to_string()
+        };
+        let din = if writes {
+            format!("{p}_DIN")
+        } else {
+            format!("{width}'b0")
+        };
+        // Record the access at the edge; act one step later, when a port clocked at the
+        // same instant has recorded its own.
+        writeln!(s, "  always @(posedge {p}_CLK) if ({enabled}) begin").unwrap();
+        writeln!(s, "    {l}_t = $realtime; {l}_seen = 1'b1; {l}_addr = {p}_ADDR; {l}_sel = {l}_bits; {l}_din = {din};").unwrap();
+        if reads && writes {
+            writeln!(s, "    {l}_wrote = ({p}_WE === 1'b1);").unwrap();
+            writeln!(
+                s,
+                "    if ({p}_WE === 1'b1 || {p}_WE === 1'b0) -> {l}_access;"
+            )
+            .unwrap();
+            writeln!(s, "    else {l}_q <= {width}'bx;").unwrap();
+        } else {
+            writeln!(s, "    {l}_wrote = 1'b{};", u8::from(writes)).unwrap();
+            writeln!(s, "    -> {l}_access;").unwrap();
+        }
+        writeln!(s, "  end").unwrap();
+        writeln!(
+            s,
+            "  reg {l}_hit;\n  reg [{w}:0] {l}_both;\n  integer {l}_i;"
+        )
+        .unwrap();
+        writeln!(s, "  always @({l}_access) begin").unwrap();
+        writeln!(s, "    #0;").unwrap();
+        writeln!(s, "    {l}_hit = {m}_seen && ({m}_addr === {l}_addr) && (({l}_t - {m}_t) <= COLLISION_PS);").unwrap();
+        writeln!(s, "    if ({l}_wrote) begin").unwrap();
+        writeln!(
+            s,
+            "      {l}_both = ({l}_hit && {m}_wrote) ? ({l}_sel & {m}_sel) : {width}'b0;"
+        )
+        .unwrap();
+        writeln!(
+            s,
+            "      for ({l}_i = 0; {l}_i < {width}; {l}_i = {l}_i + 1)"
+        )
+        .unwrap();
+        writeln!(
+            s,
+            "        if ({l}_both[{l}_i]) mem[{l}_addr][{l}_i] = 1'bx;"
+        )
+        .unwrap();
+        writeln!(
+            s,
+            "        else if ({l}_sel[{l}_i]) mem[{l}_addr][{l}_i] = {l}_din[{l}_i];"
+        )
+        .unwrap();
+        // A read of the other port that is still under way loses the bits written here.
+        writeln!(s, "      if ({l}_hit && !{m}_wrote)").unwrap();
+        writeln!(
+            s,
+            "        for ({l}_i = 0; {l}_i < {width}; {l}_i = {l}_i + 1)"
+        )
+        .unwrap();
+        writeln!(s, "          if ({l}_sel[{l}_i]) begin {m}_q[{l}_i] = 1'bx; mem[{l}_addr][{l}_i] = 1'bx; end").unwrap();
+        writeln!(s, "    end else begin").unwrap();
+        writeln!(s, "      {l}_q = mem[{l}_addr];").unwrap();
+        writeln!(s, "      if ({l}_hit && {m}_wrote)").unwrap();
+        writeln!(
+            s,
+            "        for ({l}_i = 0; {l}_i < {width}; {l}_i = {l}_i + 1)"
+        )
+        .unwrap();
+        writeln!(s, "          if ({m}_sel[{l}_i]) begin {l}_q[{l}_i] = 1'bx; mem[{l}_addr][{l}_i] = 1'bx; end").unwrap();
+        writeln!(s, "    end").unwrap();
+        writeln!(s, "  end").unwrap();
+        if reads {
+            writeln!(s, "  assign {p}_DOUT = {l}_q;").unwrap();
+        }
+    }
+    s.push_str("endmodule\n");
+    s
 }
 
 /// Fraction of the period after the rising clock edge at which outputs are sampled.
@@ -546,18 +1013,56 @@ fn bench(
     }
     writeln!(s, "  {ref_module} ref_model ({});", conn("__ref")).unwrap();
     let half = period_ps / 2;
-    writeln!(s, "  integer seed = {seed};\n  integer checks = 0;\n  integer mismatches = 0;\n  integer cycle;").unwrap();
+    writeln!(s, "  integer seed = {seed};\n  integer checks = 0;\n  integer mismatches = 0;\n  integer bits = 0;\n  integer unknown = 0;\n  integer cycle;").unwrap();
     let sram = spec.product == Product::Sram;
-    let clock = if sram { "CLK" } else { "WCLK" };
+    // The ports of an SRAM: prefix, whether it reads, whether it writes.
+    let sram_ports: Vec<(&str, bool, bool)> = if !sram {
+        Vec::new()
+    } else {
+        match spec.ports {
+            Ports::Rw1 => vec![("", true, true)],
+            Ports::Rw2 => vec![("A_", true, true), ("B_", true, true)],
+            Ports::ReadWrite { .. } => vec![("W_", false, true), ("R_", true, false)],
+        }
+    };
+    let clock_name = if !sram {
+        "WCLK".to_string()
+    } else {
+        format!("{}CLK", sram_ports[0].0)
+    };
+    let clock = clock_name.as_str();
     writeln!(
         s,
         "  initial {clock} = 0;\n  always #{half} {clock} = ~{clock};"
     )
     .unwrap();
+    // Every port has the same clock here; independent clocks are exercised in SPICE.
+    for (other, _, _) in sram_ports.iter().skip(1) {
+        writeln!(s, "  always @({clock}) {other}CLK = {clock};").unwrap();
+    }
     // Addresses: any value, or one of `words`.
     let any = "$random(seed)".to_string();
-    let (fill_address, address) = match words {
-        None => ("cycle".to_string(), any),
+    // Words written one after the other at the start, and, for an SRAM, read back one
+    // after the other before the random cycles: a read is the only way a word reaches the
+    // output, and random cycles alone leave some words unread.
+    let fill = words.map_or(
+        if sram {
+            spec.words
+        } else {
+            1u32 << org.addr_bits
+        },
+        |w| w.len() as u32,
+    );
+    // Read back after the fill: an SRAM reads each word once; a register file reads its words
+    // in the order its characterisation does (the second first, the first last), over data
+    // that alternates pattern and inverse, so that every output switches after each address
+    // step and the circuit check measures the read delays the timing view states (random
+    // reads of `rf_32x32_2r1w` measured 11 % less than the view after an address change,
+    // outside the 8 % of model agreement, 2026-11-18).
+    let sweep = fill;
+    let through = if sram { 0 } else { 2 };
+    let (fill_address, sweep_address, address) = match words {
+        None => ("cycle".to_string(), format!("cycle - {fill}"), any),
         Some(words) => {
             writeln!(s, "  reg [31:0] pool [0:{}];", words.len().max(1) - 1).unwrap();
             let set: Vec<String> = words
@@ -568,6 +1073,7 @@ fn bench(
             writeln!(s, "  initial begin {} end", set.join(" ")).unwrap();
             (
                 "pool[cycle]".to_string(),
+                format!("pool[cycle - {fill}]"),
                 format!("pool[{{$random(seed)}} % {}]", words.len().max(1)),
             )
         }
@@ -577,17 +1083,21 @@ fn bench(
         writeln!(s, "  always @(WCLK) RCLK = WCLK;").unwrap();
     }
     if sram && dut_module.is_some() {
-        // The access flip-flop of the circuit powers up in either state and clears itself;
-        // a logic simulation cannot resolve the unknown, so it is held idle until the first
-        // clock edge has loaded it.
-        writeln!(
-            s,
-            "  initial begin force dut.n_go = 1'b0; @(posedge {clock}); #{}; release dut.n_go; end",
-            period_ps / 20
-        )
-        .unwrap();
+        // The access latch of the circuit powers up in either state and clears itself; a
+        // logic simulation cannot resolve the unknown, so the latch is held idle until
+        // the first clock edge has loaded the flip-flop that starts it.
+        for (port, _, _) in &sram_ports {
+            let flag = format!("n_{}run", port.to_lowercase());
+            writeln!(
+                s,
+                "  initial begin force dut.{flag} = 1'b0; @(posedge {clock}); #{}; release dut.{flag}; end",
+                period_ps / 20
+            )
+            .unwrap();
+        }
     }
     // Compare shortly before the inputs change.
+    writeln!(s, "  reg differs;\n  integer bit_index;").unwrap();
     writeln!(s, "  task compare; begin").unwrap();
     if dut_module.is_some() {
         for (name, dir, _) in &ports {
@@ -595,11 +1105,21 @@ fn bench(
                 continue;
             }
             writeln!(s, "    checks = checks + 1;").unwrap();
-            writeln!(
-                s,
-                "    if ({name} !== {name}__ref) begin mismatches = mismatches + 1;"
-            )
-            .unwrap();
+            if sram_ports.len() > 1 {
+                // Where the model says "unknown" (two ports on one word) any value is
+                // right; everywhere else the values must be equal.
+                writeln!(
+                    s,
+                    "    differs = 1'b0;\n    for (bit_index = 0; bit_index < $bits({name}); bit_index = bit_index + 1) begin\n      bits = bits + 1;\n      if ({name}__ref[bit_index] === 1'bx) unknown = unknown + 1;\n      else if ({name}[bit_index] !== {name}__ref[bit_index]) differs = 1'b1;\n    end\n    if (differs) begin mismatches = mismatches + 1;"
+                )
+                .unwrap();
+            } else {
+                writeln!(
+                    s,
+                    "    bits = bits + $bits({name});\n    if ({name} !== {name}__ref) begin mismatches = mismatches + 1;"
+                )
+                .unwrap();
+            }
             writeln!(s, "      if (mismatches <= 10) $display(\"MISMATCH cycle %0d {name}: got %h want %h\", cycle, {name}, {name}__ref); end").unwrap();
         }
     }
@@ -638,40 +1158,156 @@ fn bench(
     )
     .unwrap();
     writeln!(s, "  end endtask").unwrap();
-    writeln!(s, "  task randomize; input fill; begin").unwrap();
-    if sram {
-        writeln!(s, "    WE = fill ? 1'b1 : ($random(seed) % 2 != 0);").unwrap();
-        writeln!(s, "    ADDR = fill ? {fill_address} : {address};").unwrap();
-        writeln!(s, "    DIN = {};", random_bits(org_chunks(spec.width))).unwrap();
-        if org.mask_bits > 0 {
+    // `phase`: 1 writes the next word, 2 reads the next word back, 0 is random.
+    writeln!(
+        s,
+        "  task randomize; input [1:0] phase; reg fill; begin\n    fill = (phase == 2'd1);"
+    )
+    .unwrap();
+    for (index, (port, reads, writes)) in sram_ports.iter().enumerate() {
+        // Ports that read and write: both fill the memory, the second from the last word
+        // down; the words are then read back, the second port half the memory ahead of
+        // the first; after that both are random.
+        // A port that only writes fills the memory, rests while the words are read back,
+        // and is random afterwards; a port that only reads follows the fill one word
+        // behind, reads every word back, and is random afterwards.
+        let we = "fill ? 1'b1 : (phase == 2'd2) ? 1'b0 : ($random(seed) % 2 != 0)";
+        let at = |index: String| match words {
+            None => index,
+            Some(_) => format!("pool[{index}]"),
+        };
+        // In the random cycles of two ports, half the time the second port takes another
+        // word of the row the first takes (never the same word: that is a collision), so
+        // that one port writes a row while the other reads or writes another of its
+        // columns: a cell with two ports must not be pulled back by the bitlines of the
+        // port that does not write it. Fill and read-back keep the ports on different rows,
+        // and 24 random cycles met such a pair by chance only. With a pool of words the
+        // partner may lie outside it: its row holds a word of the pool, so a reduced
+        // netlist keeps it, and a read of a word never written is unknown to the model.
+        // (The circuit check of the drawn `sram2p_64x8_mux4` from the pool of eight words
+        // had one such cycle in 40 before this.)
+        let random = if index == 1 && spec.column_mux > 1 {
+            let m = spec.column_mux - 1;
+            let first = &sram_ports[0].0;
+            format!(
+                "(($random(seed) % 2 != 0) ? (({first}ADDR & ~{m}) | (({first}ADDR + 1 + ({{$random(seed)}} % {m})) & {m})) : {address})"
+            )
+        } else {
+            address.clone()
+        };
+        let addr = if index == 0 {
+            format!("fill ? {fill_address} : (phase == 2'd2) ? {sweep_address} : {address}")
+        } else if *writes {
+            format!(
+                "fill ? {} : (phase == 2'd2) ? {} : {random}",
+                at(format!("{fill} - 1 - cycle")),
+                at(format!("(cycle - {fill} + {}) % {fill}", fill / 2))
+            )
+        } else {
+            format!(
+                "fill ? {} : (phase == 2'd2) ? {sweep_address} : {random}",
+                at(format!("(cycle + {fill} - 1) % {fill}"))
+            )
+        };
+        if *writes {
+            writeln!(s, "    {port}WE = {we};").unwrap();
+        }
+        writeln!(s, "    {port}ADDR = {addr};").unwrap();
+        if *writes {
             writeln!(
                 s,
-                "    MASK = fill ? {{{}{{1'b1}}}} : {};",
+                "    {port}DIN = {};",
+                random_bits(org_chunks(spec.width))
+            )
+            .unwrap();
+        }
+        if org.mask_bits > 0 && *writes {
+            writeln!(
+                s,
+                "    {port}MASK = fill ? {{{}{{1'b1}}}} : {};",
                 org.mask_bits,
                 random_bits(org_chunks(org.mask_bits))
             )
             .unwrap();
         }
+        // A port that only writes has no chip enable: its write enable starts an access.
+        if spec.chip_enable && *reads {
+            writeln!(
+                s,
+                "    {port}CE = (phase != 2'd0) ? 1'b1 : ($random(seed) % 8 != 0);"
+            )
+            .unwrap();
+        }
     }
     let (n_read, n_write) = if sram { (0, 0) } else { (n_read, n_write) };
-    if spec.chip_enable {
-        writeln!(s, "    CE = fill ? 1'b1 : ($random(seed) % 8 != 0);").unwrap();
+    if spec.chip_enable && !sram {
+        writeln!(
+            s,
+            "    CE = (phase != 2'd0) ? 1'b1 : ($random(seed) % 8 != 0);"
+        )
+        .unwrap();
     }
+    // Bit i of the pattern is 1 when i is even (the characterisation's), highest bit first.
+    let pattern = |inverse: bool| -> String {
+        let bits: String = (0..spec.width)
+            .rev()
+            .map(|i| if (i % 2 == 0) != inverse { '1' } else { '0' })
+            .collect();
+        format!("{}'b{bits}", spec.width)
+    };
+    let rf_sweep = match words {
+        None => format!("(cycle - {fill} + 1) % {fill}"),
+        Some(_) => format!("pool[(cycle - {fill} + 1) % {fill}]"),
+    };
+    // Then (phase 3, two cycles) the last write port writes the first word, its inverse and
+    // then the pattern again, while every read port reads it: every output switches both
+    // ways after a clock edge, the clock-to-output arc of the timing view (the
+    // characterisation ends the same way). Random reads did not always write a word being
+    // read: `rf_16x16_bytemask`'s circuit check measured no clock-to-output delay.
+    let first_word = match words {
+        None => "0".to_string(),
+        Some(_) => "pool[0]".to_string(),
+    };
+    let last_writer = n_write.saturating_sub(1);
     for m in 0..n_write {
-        // During the fill, port 0 walks through every word with the mask open.
+        // During the fill, port 0 walks through every word with the mask open, writing the
+        // pattern and its inverse in turn; no port writes while the words are read back.
+        let through = if m == last_writer { "1'b1" } else { "1'b0" };
         if m == 0 {
-            writeln!(s, "    W0_EN = fill ? 1'b1 : ($random(seed) % 4 != 0);").unwrap();
-            writeln!(s, "    W0_ADDR = fill ? {fill_address} : {address};").unwrap();
+            writeln!(
+                s,
+                "    W0_EN = fill ? 1'b1 : (phase == 2'd2) ? 1'b0 : (phase == 2'd3) ? {through} : ($random(seed) % 4 != 0);"
+            )
+            .unwrap();
         } else {
-            writeln!(s, "    W{m}_EN = fill ? 1'b0 : ($random(seed) % 4 != 0);").unwrap();
-            writeln!(s, "    W{m}_ADDR = {address};").unwrap();
+            writeln!(
+                s,
+                "    W{m}_EN = (phase == 2'd3) ? {through} : (phase != 2'd0) ? 1'b0 : ($random(seed) % 4 != 0);"
+            )
+            .unwrap();
         }
+        let own = if m == 0 {
+            format!("fill ? {fill_address} : {address}")
+        } else {
+            address.clone()
+        };
+        writeln!(s, "    W{m}_ADDR = (phase == 2'd3) ? {first_word} : {own};").unwrap();
         let chunks = org_chunks(spec.width);
-        writeln!(s, "    W{m}_DATA = {};", random_bits(chunks)).unwrap();
+        writeln!(
+            s,
+            "    W{m}_DATA = (phase == 2'd3) ? ((cycle == {}) ? {} : {}) : fill ? ((cycle % 2) ? {} : {}) : {};",
+            fill + sweep,
+            pattern(true),
+            pattern(false),
+            pattern(true),
+            pattern(false),
+            random_bits(chunks)
+        )
+        .unwrap();
         if org.mask_bits > 0 {
             writeln!(
                 s,
-                "    W{m}_MASK = fill ? {{{}{{1'b1}}}} : {};",
+                "    W{m}_MASK = (phase == 2'd1 || phase == 2'd3) ? {{{}{{1'b1}}}} : {};",
                 org.mask_bits,
                 random_bits(org_chunks(org.mask_bits))
             )
@@ -679,26 +1315,26 @@ fn bench(
         }
     }
     for n in 0..n_read {
-        writeln!(s, "    R{n}_ADDR = {address};").unwrap();
+        writeln!(
+            s,
+            "    R{n}_ADDR = (phase == 2'd2) ? {rf_sweep} : (phase == 2'd3) ? {first_word} : {address};"
+        )
+        .unwrap();
         if spec.registered_read {
-            writeln!(s, "    R{n}_EN = fill ? 1'b1 : ($random(seed) % 4 != 0);").unwrap();
+            writeln!(
+                s,
+                "    R{n}_EN = (phase != 2'd0) ? 1'b1 : ($random(seed) % 4 != 0);"
+            )
+            .unwrap();
         }
     }
     writeln!(s, "  end endtask").unwrap();
-    let fill = words.map_or(
-        if sram {
-            spec.words
-        } else {
-            1u32 << org.addr_bits
-        },
-        |w| w.len() as u32,
-    );
     writeln!(s, "  initial begin").unwrap();
-    writeln!(s, "    cycle = 0;\n    randomize(1'b1);").unwrap();
+    writeln!(s, "    cycle = 0;\n    randomize(2'd1);").unwrap();
     writeln!(
         s,
         "    for (cycle = 0; cycle < {}; cycle = cycle + 1) begin",
-        fill + cycles
+        fill + sweep + through + cycles
     )
     .unwrap();
     // Inputs change 60 % into the cycle, well away from the rising edge at 0 %.
@@ -716,11 +1352,15 @@ fn bench(
     writeln!(s, "      #{};", period_ps * 5 / 100).unwrap();
     writeln!(
         s,
-        "      cycle = cycle + 1; randomize(cycle < {fill}); cycle = cycle - 1;"
+        "      cycle = cycle + 1; randomize((cycle < {fill}) ? 2'd1 : (cycle < {}) ? 2'd2 : (cycle < {}) ? 2'd3 : 2'd0); cycle = cycle - 1;",
+        fill + sweep,
+        fill + sweep + through
     )
     .unwrap();
     writeln!(s, "    end").unwrap();
-    writeln!(s, "    $display(\"RESULT checks=%0d mismatches=%0d\", checks, mismatches);\n    $finish;\n  end\nendmodule").unwrap();
+    // `unknown`: bits the model does not define (two ports on one word, a word read before
+    // it was written), which no value of the circuit can contradict.
+    writeln!(s, "    $display(\"RESULT checks=%0d mismatches=%0d bits=%0d unknown=%0d\", checks, mismatches, bits, unknown);\n    $finish;\n  end\nendmodule").unwrap();
     s
 }
 
@@ -731,4 +1371,27 @@ fn org_chunks(bits: u32) -> u32 {
 fn random_bits(chunks: u32) -> String {
     let parts: Vec<&str> = (0..chunks).map(|_| "$random(seed)").collect();
     format!("{{{}}}", parts.join(", "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delay_factors_stay_in_their_spread_and_depend_on_name_and_seed() {
+        let mut low = f64::MAX;
+        let mut high = f64::MIN;
+        for i in 0..2000 {
+            let f = delay_factor(&format!("u_cell{i}"), 1, 0.4);
+            assert!((0.6..=1.4).contains(&f), "{f}");
+            low = low.min(f);
+            high = high.max(f);
+        }
+        // The factors cover the range, not a corner of it.
+        assert!(low < 0.65 && high > 1.35, "{low} {high}");
+        assert_eq!(delay_factor("u_a", 1, 0.4), delay_factor("u_a", 1, 0.4));
+        assert_ne!(delay_factor("u_a", 1, 0.4), delay_factor("u_a", 2, 0.4));
+        assert_ne!(delay_factor("u_a", 1, 0.4), delay_factor("u_b", 1, 0.4));
+        assert_eq!(delay_factor("u_a", 7, 0.0), 1.0);
+    }
 }

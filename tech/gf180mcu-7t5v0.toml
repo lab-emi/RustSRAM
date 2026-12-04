@@ -1,0 +1,268 @@
+# SPDX-License-Identifier: Apache-2.0
+# RustSRAM technology description: GlobalFoundries GF180MCU, variant D (five metals, 11 kA
+# top metal), 7-track 5 V standard cells (gf180mcu_fd_sc_mcu7t5v0).
+# Lengths are database units (1 nm). Rule values are those of the cell library's tech LEF
+# (libs.ref/gf180mcu_fd_sc_mcu7t5v0/techlef/gf180mcu_fd_sc_mcu7t5v0__nom.tlef).
+#
+# STATE: a draft for phase 2. It loads, and register files are generated and placed with
+# it. Nothing has passed a deck or a simulation with it yet: the sections [checks],
+# [extract], [models] and [simulation] name the PDK's files and are otherwise untested, and
+# no file is pinned by hash.
+
+name = "gf180mcu-7t5v0"
+dbu_per_um = 1000
+manufacturing_grid = 5
+boundary_layer = [0, 0]
+
+[pdk]
+source = "https://github.com/google/gf180mcu-pdk"
+version = "gf180mcuD"
+revision = "unpinned"
+
+[pdk.files]
+
+[layers]
+Nwell = { drawing = [21, 0] }
+COMP = { drawing = [22, 0] }
+Poly2 = { drawing = [30, 0] }
+Contact = { drawing = [33, 0] }
+Metal1 = { drawing = [34, 0], pin = [34, 10], text = [34, 10] }
+Via1 = { drawing = [35, 0] }
+Metal2 = { drawing = [36, 0], pin = [36, 10], text = [36, 10] }
+Via2 = { drawing = [38, 0] }
+Metal3 = { drawing = [42, 0], pin = [42, 10], text = [42, 10] }
+Via3 = { drawing = [40, 0] }
+Metal4 = { drawing = [46, 0], pin = [46, 10], text = [46, 10] }
+Via4 = { drawing = [41, 0] }
+Metal5 = { drawing = [81, 0], pin = [81, 10], text = [81, 10] }
+
+# All four routed layers have the pitch of the placement site, without offset.
+[grid]
+pitch_x = 560
+pitch_y = 560
+offset_x = 0
+offset_y = 0
+# Many pins are bars between two horizontal tracks: the cut above them has to sit up to
+# half a pitch from its node (0.22 um for the 0.38 um bars, more for the reset pin of the
+# latch). Along the vertical track of Metal2 the landing over a cut that slid by s ends
+# s + 0.19 um from the node; a pad of another net two nodes away (1.12 um) leaves 0.39 um
+# at half a pitch, more than the 0.28 um the layer asks for. Two landings that slide
+# towards each other from two nodes apart do not: with this setting the router is given
+# only ways whose landings keep the spacing to each other (one of a pair is removed
+# before routing, and the result is checked).
+cut_slide = 280
+
+# Mn.1, Mn.2a, Mn.2b (from 10 um width), Mn.3.
+[[routing]]
+name = "Metal1"
+dir = "horizontal"
+width = 230
+space = 230
+wide_space = 300
+wide_width = 10005
+min_area = 144400
+
+[[routing]]
+name = "Metal2"
+dir = "vertical"
+width = 280
+space = 280
+wide_space = 300
+wide_width = 10005
+min_area = 144400
+
+[[routing]]
+name = "Metal3"
+dir = "horizontal"
+width = 280
+space = 280
+wide_space = 300
+wide_width = 10005
+min_area = 144400
+
+[[routing]]
+name = "Metal4"
+dir = "vertical"
+width = 280
+space = 280
+wide_space = 300
+wide_width = 10005
+min_area = 144400
+
+# MT.1, MT.2a, MT.2b, MT.4.
+[[routing]]
+name = "Metal5"
+dir = "horizontal"
+width = 440
+space = 460
+wide_space = 600
+wide_width = 10005
+min_area = 562500
+
+# Vn.1, Vn.2a; enclosures of the tech LEF: 0.06 at the ends of a wire, 0.01 at its sides
+# (0.00 on Metal1 below Via1).
+[[vias]]
+name = "Via1"
+below = "Metal1"
+above = "Metal2"
+size = 260
+space = 260
+enc_below = 0
+endcap_below = 60
+enc_above = 10
+endcap_above = 60
+
+[[vias]]
+name = "Via2"
+below = "Metal2"
+above = "Metal3"
+size = 260
+space = 260
+enc_below = 10
+endcap_below = 60
+enc_above = 10
+endcap_above = 60
+
+[[vias]]
+name = "Via3"
+below = "Metal3"
+above = "Metal4"
+size = 260
+space = 260
+enc_below = 10
+endcap_below = 60
+enc_above = 10
+endcap_above = 60
+
+[[vias]]
+name = "Via4"
+below = "Metal4"
+above = "Metal5"
+size = 260
+space = 260
+enc_below = 10
+endcap_below = 60
+enc_above = 10
+endcap_above = 60
+
+[stdcells]
+site_width = 560
+row_height = 3920
+power = "VDD"
+ground = "VSS"
+lef = "libs.ref/gf180mcu_fd_sc_mcu7t5v0/lef/gf180mcu_fd_sc_mcu7t5v0.lef"
+gds = "libs.ref/gf180mcu_fd_sc_mcu7t5v0/gds/gf180mcu_fd_sc_mcu7t5v0.gds"
+cdl = "libs.ref/gf180mcu_fd_sc_mcu7t5v0/cdl/gf180mcu_fd_sc_mcu7t5v0.cdl"
+spice = "libs.ref/gf180mcu_fd_sc_mcu7t5v0/spice/gf180mcu_fd_sc_mcu7t5v0.spice"
+verilog = ["libs.ref/gf180mcu_fd_sc_mcu7t5v0/verilog/primitives.v", "libs.ref/gf180mcu_fd_sc_mcu7t5v0/verilog/gf180mcu_fd_sc_mcu7t5v0.v"]
+liberty = "libs.ref/gf180mcu_fd_sc_mcu7t5v0/lib/gf180mcu_fd_sc_mcu7t5v0__{corner}.lib"
+# The timing blocks of the cell models use conditions Icarus Verilog does not implement;
+# the library has a switch that leaves them out.
+verilog_defines = ["FUNCTIONAL"]
+fillers = [
+    [8, "gf180mcu_fd_sc_mcu7t5v0__fill_8"], [4, "gf180mcu_fd_sc_mcu7t5v0__fill_4"],
+    [2, "gf180mcu_fd_sc_mcu7t5v0__fill_2"], [1, "gf180mcu_fd_sc_mcu7t5v0__fill_1"],
+]
+# Every cell has a pin for its n-well and one for its p-well beside the two rails; they
+# belong to the supplies.
+tied = { VNW = "power", VPW = "ground" }
+# Only the tap cell connects the wells to the rails: one within this distance of every
+# point of a row. (The distance is this description's choice, not a rule read from a deck.)
+# One free site after every cell: with three routed layers, Metal2 as wide as its spacing
+# and pins between the tracks, four of the eight reference register files did not route
+# without it.
+tap = { cell = "gf180mcu_fd_sc_mcu7t5v0__filltie", sites = 2, max_distance = 20000, padding = 1 }
+
+[stdcells.roles]
+latch = { cell = "gf180mcu_fd_sc_mcu7t5v0__latrnq_1", pins = { d = "D", gate = "E", reset_n = "RN", q = "Q" }, sim_delay_ps = 400 }
+dff = { cell = "gf180mcu_fd_sc_mcu7t5v0__dffrnq_1", pins = { d = "D", clk = "CLK", reset_n = "RN", q = "Q" }, sim_delay_ps = 500 }
+# The clock gate has a test enable, which is tied off.
+icg = { cell = "gf180mcu_fd_sc_mcu7t5v0__icgtp_1", pins = { en = "E", clk = "CLK", gclk = "Q" }, tied = { TE = "low" }, sim_delay_ps = 300 }
+inv = { cell = "gf180mcu_fd_sc_mcu7t5v0__inv_1", pins = { a = "I", y = "ZN" } }
+inv2 = { cell = "gf180mcu_fd_sc_mcu7t5v0__inv_2", pins = { a = "I", y = "ZN" } }
+inv4 = { cell = "gf180mcu_fd_sc_mcu7t5v0__inv_4", pins = { a = "I", y = "ZN" } }
+inv8 = { cell = "gf180mcu_fd_sc_mcu7t5v0__inv_8", pins = { a = "I", y = "ZN" } }
+delay = { cell = "gf180mcu_fd_sc_mcu7t5v0__dlyb_1", pins = { a = "I", x = "Z" }, sim_delay_ps = 700 }
+buf = { cell = "gf180mcu_fd_sc_mcu7t5v0__buf_2", pins = { a = "I", x = "Z" } }
+buf4 = { cell = "gf180mcu_fd_sc_mcu7t5v0__buf_4", pins = { a = "I", x = "Z" } }
+buf8 = { cell = "gf180mcu_fd_sc_mcu7t5v0__buf_8", pins = { a = "I", x = "Z" } }
+and2 = { cell = "gf180mcu_fd_sc_mcu7t5v0__and2_1", pins = { a = "A1", b = "A2", x = "Z" } }
+or2 = { cell = "gf180mcu_fd_sc_mcu7t5v0__or2_1", pins = { a = "A1", b = "A2", x = "Z" } }
+nand2 = { cell = "gf180mcu_fd_sc_mcu7t5v0__nand2_1", pins = { a = "A1", b = "A2", y = "ZN" } }
+nand3 = { cell = "gf180mcu_fd_sc_mcu7t5v0__nand3_1", pins = { a = "A1", b = "A2", c = "A3", y = "ZN" } }
+nand4 = { cell = "gf180mcu_fd_sc_mcu7t5v0__nand4_1", pins = { a = "A1", b = "A2", c = "A3", d = "A4", y = "ZN" } }
+aoi22 = { cell = "gf180mcu_fd_sc_mcu7t5v0__aoi22_1", pins = { a1 = "A1", a2 = "A2", b1 = "B1", b2 = "B2", y = "ZN" } }
+nor2 = { cell = "gf180mcu_fd_sc_mcu7t5v0__nor2_1", pins = { a = "A1", b = "A2", y = "ZN" } }
+nor3 = { cell = "gf180mcu_fd_sc_mcu7t5v0__nor3_1", pins = { a = "A1", b = "A2", c = "A3", y = "ZN" } }
+nor4 = { cell = "gf180mcu_fd_sc_mcu7t5v0__nor4_1", pins = { a = "A1", b = "A2", c = "A3", d = "A4", y = "ZN" } }
+mux2 = { cell = "gf180mcu_fd_sc_mcu7t5v0__mux2_1", pins = { a0 = "I0", a1 = "I1", s = "S", x = "Z" } }
+tiehi = { cell = "gf180mcu_fd_sc_mcu7t5v0__tieh", pins = { y = "Z" } }
+tielo = { cell = "gf180mcu_fd_sc_mcu7t5v0__tiel", pins = { y = "ZN" } }
+
+# The three points the 5 V cell libraries are characterised at.
+[[corners]]
+name = "slow"
+vdd = 4.5
+temp_c = 125.0
+mos_section = "ss"
+stdcell_liberty = "ss_125C_4v50"
+timing_view = true
+
+[[corners]]
+name = "typ"
+vdd = 5.0
+temp_c = 25.0
+mos_section = "typical"
+stdcell_liberty = "tt_025C_5v00"
+timing_view = true
+
+[[corners]]
+name = "fast"
+vdd = 5.5
+temp_c = -40.0
+mos_section = "ff"
+stdcell_liberty = "ff_n40C_5v50"
+timing_view = true
+
+[models]
+mos_lib = "libs.tech/ngspice/sm141064.ngspice"
+# Global switches and corner parameters, to be read before the corner library.
+include = ["libs.tech/ngspice/design.ngspice"]
+osdi_dir = ""
+osdi = []
+
+[extract]
+tool = "magic"
+rcfile = "libs.tech/magic/gf180mcuD.magicrc"
+parasitics = "device geometry, node and coupling capacitance; no wire resistance"
+pull_up_model = "pfet_05v0"
+# This technology's extractor counts in units of 5 nm and would say so in a scale option.
+ext2spice = ["scale off"]
+
+[simulation]
+tool = "ngspice"
+reltol = 1e-3
+abstol = 1e-12
+vntol = 1e-6
+chgtol = 1e-17
+method = "trap"
+step_ps = 20.0
+max_step_ps = 400.0
+input_slew_ps = 100.0
+output_load_ff = 10.0
+level_margin = 0.1
+regfile_period_ps = 32000.0
+mismatch_samples = 0
+
+[checks]
+drc_main = "libs.tech/klayout/tech/drc/gf180mcu.drc"
+drc_rules_json = ""
+drc_rules_default_json = ""
+lvs = "libs.tech/klayout/tech/lvs/gf180mcu.lvs"
+tool = "klayout"
+drc_args = ["run_mode=deep", "variant=D"]
+lvs_args = ["run_mode=deep", "variant=D"]
+lvs_match = "Congratulations! Netlists match."
+lvs_mismatch = "Netlists don't match"
+
+[checks.drc_decks]

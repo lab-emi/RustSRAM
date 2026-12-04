@@ -3,8 +3,9 @@
 //!
 //! The extractor is run as a separate program on the GDS. Its flat netlist names nodes
 //! after layout labels and coordinates (`R0_DATA[3]`, `a_8792_9054#`, `cell_4.Y`);
-//! [`wrap`] turns it into one subcircuit whose nodes are plain identifiers, so that every
-//! simulator command can name them, and whose pins are the labelled ports of the layout.
+//! [`PostLayout::read`] and [`PostLayout::to_spice`] turn it into one subcircuit whose nodes
+//! are plain identifiers, so that every simulator command can name them, and whose pins
+//! are the labelled ports of the layout.
 //!
 //! The same procedure extracts the PDK's prebuilt memories for the comparison baseline:
 //! the cell is flattened, extracted with node and coupling capacitance and no threshold,
@@ -19,8 +20,10 @@ use rustsram_tech::Tech;
 
 use crate::tools::{self, Limits, ToolError};
 
-/// Largest flat netlist that is read (bytes).
-const MAX_NETLIST_BYTES: u64 = 2 << 30;
+/// Largest flat netlist that is read (bytes). A netlist is read line by line and kept
+/// without its zero-valued capacitors, in about as much memory as half its size on disk;
+/// the netlist of the largest reference macro (8192 words of 32 bits) is about 3 GiB.
+const MAX_NETLIST_BYTES: u64 = 6 << 30;
 
 /// The files of one extraction.
 #[derive(Clone, Debug)]
@@ -85,6 +88,9 @@ pub fn extract(
     // The default netlist form keeps the capacitance of every node as extracted; the
     // subcircuit form of this extractor moves substrate capacitance between port nodes.
     writeln!(script, "ext2spice default\next2spice format ngspice\next2spice cthresh 0\next2spice rthresh infinite\next2spice merge none").unwrap();
+    for setting in &tech.extract.ext2spice {
+        writeln!(script, "ext2spice {setting}").unwrap();
+    }
     writeln!(
         script,
         "ext2spice -p {} -o {}",
@@ -150,6 +156,11 @@ pub struct PostLayout {
     pub capacitors: usize,
     /// Sum of all capacitors in farads.
     pub capacitance_f: f64,
+    /// Resistors: the marker resistors a layout carries on purpose (the segments of the
+    /// bitlines and word lines of a bitcell kit). The extraction adds no wire resistance.
+    pub resistors: usize,
+    /// Node name in the netlist by node name in the extractor's output.
+    pub nodes: BTreeMap<String, String>,
 }
 
 /// Why an extracted netlist could not be used.
@@ -157,7 +168,8 @@ pub struct PostLayout {
 #[error("extracted netlist: {0}")]
 pub struct NetlistError(pub String);
 
-fn spice_number(text: &str) -> Option<f64> {
+/// A SPICE number with an optional unit suffix (`1.5f`, `3meg`), or `None`.
+pub fn spice_number(text: &str) -> Option<f64> {
     let t = text.trim();
     if !t.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-' | '+')) {
         return None;
@@ -182,45 +194,154 @@ fn spice_number(text: &str) -> Option<f64> {
     Some(value * scale)
 }
 
+/// What a flat netlist holds, counted without keeping it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Counts {
+    /// Transistors and other devices.
+    pub devices: usize,
+    /// Capacitors with a value above zero.
+    pub capacitors: usize,
+    /// Sum of all capacitors in farads.
+    pub capacitance_f: f64,
+    /// Resistors.
+    pub resistors: usize,
+}
+
+impl Counts {
+    /// Whether two netlists hold the same circuit as far as counting can tell: the same
+    /// numbers of elements, and the same total capacitance to one part in a billion.
+    pub fn same_as(&self, other: &Counts) -> bool {
+        (self.devices, self.capacitors, self.resistors)
+            == (other.devices, other.capacitors, other.resistors)
+            && (self.capacitance_f - other.capacitance_f).abs() <= 1e-9 * self.capacitance_f.abs()
+    }
+}
+
+impl std::fmt::Display for Counts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} devices, {} capacitors ({:.4} fF), {} resistors",
+            self.devices,
+            self.capacitors,
+            self.capacitance_f * 1e15,
+            self.resistors
+        )
+    }
+}
+
+/// Counts the elements of the extractor's flat netlist at `path`, one line at a time: a
+/// netlist of any size is counted in constant memory.
+pub fn count(path: &Path) -> Result<Counts, NetlistError> {
+    use std::io::BufRead as _;
+    let file =
+        fs::File::open(path).map_err(|e| NetlistError(format!("{}: {e}", path.display())))?;
+    let mut out = Counts {
+        devices: 0,
+        capacitors: 0,
+        capacitance_f: 0.0,
+        resistors: 0,
+    };
+    for line in std::io::BufReader::new(file).lines() {
+        let line = line.map_err(|e| NetlistError(format!("{}: {e}", path.display())))?;
+        // A continuation line belongs to the card before it, which was counted already.
+        let card = line.split(';').next().unwrap_or("").trim();
+        let Some(first) = card.chars().next() else {
+            continue;
+        };
+        match first.to_ascii_uppercase() {
+            'X' | 'M' => out.devices += 1,
+            'R' => out.resistors += 1,
+            'C' => {
+                let value = card
+                    .split_whitespace()
+                    .nth(3)
+                    .and_then(spice_number)
+                    .ok_or_else(|| NetlistError(format!("value not understood: {card}")))?;
+                if value != 0.0 {
+                    out.capacitors += 1;
+                    out.capacitance_f += value;
+                }
+            }
+            '*' | '.' | '+' => {}
+            _ => return Err(NetlistError(format!("unsupported element: {card}"))),
+        }
+    }
+    Ok(out)
+}
+
 impl PostLayout {
+    /// What the netlist holds.
+    pub fn counts(&self) -> Counts {
+        Counts {
+            devices: self.devices,
+            capacitors: self.capacitors,
+            capacitance_f: self.capacitance_f,
+            resistors: self.resistors,
+        }
+    }
+
     /// Reads the extractor's flat netlist. `ports` are the labelled ports in the pin order
     /// wanted; every one must be a node of the netlist.
     pub fn read(path: &Path, name: &str, ports: &[String]) -> Result<Self, NetlistError> {
-        let size = fs::metadata(path)
-            .map_err(|e| NetlistError(format!("{}: {e}", path.display())))?
-            .len();
+        use std::io::BufRead as _;
+        let failed = |e: std::io::Error| NetlistError(format!("{}: {e}", path.display()));
+        let size = fs::metadata(path).map_err(failed)?.len();
         if size > MAX_NETLIST_BYTES {
             return Err(NetlistError(format!(
                 "{} is larger than {MAX_NETLIST_BYTES} bytes",
                 path.display()
             )));
         }
-        let text = fs::read_to_string(path)
-            .map_err(|e| NetlistError(format!("{}: {e}", path.display())))?;
-        Self::parse(&text, name, ports)
+        // Line by line: the text of a large netlist is never held as a whole.
+        let file = fs::File::open(path).map_err(failed)?;
+        let lines = std::io::BufReader::new(file)
+            .lines()
+            .map(|l| l.map_err(failed));
+        Self::from_lines(lines, name, ports)
     }
 
     /// Parses the text of a flat netlist.
     pub fn parse(text: &str, name: &str, ports: &[String]) -> Result<Self, NetlistError> {
-        // Join continuation lines.
-        let mut cards: Vec<String> = Vec::new();
-        for line in text.lines() {
-            let line = line.trim_end();
-            if let Some(rest) = line.strip_prefix('+') {
-                match cards.last_mut() {
-                    Some(last) => {
-                        last.push(' ');
-                        last.push_str(rest.trim());
+        Self::from_lines(text.lines().map(|l| Ok(l.to_string())), name, ports)
+    }
+
+    /// Parses the lines of a flat netlist as they come.
+    fn from_lines(
+        lines: impl Iterator<Item = Result<String, NetlistError>>,
+        name: &str,
+        ports: &[String],
+    ) -> Result<Self, NetlistError> {
+        // A card is a line and the continuation lines after it: the card before the
+        // current line is complete when a line arrives that does not continue it.
+        let mut pending: Option<String> = None;
+        let mut cards = lines.map(Some).chain(std::iter::once(None)).filter_map(
+            move |line| -> Option<Result<String, NetlistError>> {
+                match line {
+                    Some(Err(e)) => Some(Err(e)),
+                    Some(Ok(line)) => {
+                        let line = line.trim_end();
+                        match line.strip_prefix('+') {
+                            Some(rest) => match pending.as_mut() {
+                                Some(card) => {
+                                    card.push(' ');
+                                    card.push_str(rest.trim());
+                                    None
+                                }
+                                None => Some(Err(NetlistError(
+                                    "continuation line without a card".into(),
+                                ))),
+                            },
+                            None => pending.replace(line.to_string()).map(Ok),
+                        }
                     }
-                    None => return Err(NetlistError("continuation line without a card".into())),
+                    None => pending.take().map(Ok),
                 }
-            } else {
-                cards.push(line.to_string());
-            }
-        }
+            },
+        );
         let mut names: BTreeMap<String, String> = BTreeMap::new();
         let mut used: BTreeMap<String, u32> = BTreeMap::new();
-        let mut rename = |node: &str| -> String {
+        let mut rename = |names: &mut BTreeMap<String, String>, node: &str| -> String {
             if let Some(n) = names.get(node) {
                 return n.clone();
             }
@@ -247,11 +368,23 @@ impl PostLayout {
             safe
         };
         // Ports first, so that their names are the plain ones.
-        let pins: Vec<(String, String)> = ports.iter().map(|p| (p.clone(), rename(p))).collect();
+        let pins: Vec<(String, String)> = ports
+            .iter()
+            .map(|p| (p.clone(), rename(&mut names, p)))
+            .collect();
         let mut lines = Vec::new();
         let (mut devices, mut capacitors, mut capacitance_f) = (0usize, 0usize, 0.0f64);
+        let mut resistors = 0usize;
+        // Ports that an element connects to.
+        let wanted: std::collections::BTreeSet<&str> = ports.iter().map(String::as_str).collect();
         let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-        for card in &cards {
+        let see = |node: &str, seen: &mut std::collections::BTreeSet<String>| {
+            if wanted.contains(node) && !seen.contains(node) {
+                seen.insert(node.to_string());
+            }
+        };
+        for card in &mut cards {
+            let card = card?;
             // The extractor annotates capacitor lines after a semicolon (`; **FLOATING` on
             // internal nodes, whether or not devices connect to them); a comment is not data.
             let card = if card.starts_with('*') {
@@ -288,9 +421,9 @@ impl PostLayout {
                     }
                     let mut line = String::from(tokens[0]);
                     for node in &tokens[1..params - 1] {
-                        seen.insert((*node).to_string());
+                        see(node, &mut seen);
                         line.push(' ');
-                        line.push_str(&rename(node));
+                        line.push_str(&rename(&mut names, node));
                     }
                     for rest in &tokens[params - 1..] {
                         line.push(' ');
@@ -307,25 +440,32 @@ impl PostLayout {
                     }
                     let value = spice_number(tokens[3])
                         .ok_or_else(|| NetlistError(format!("value not understood: {card}")))?;
-                    if first.eq_ignore_ascii_case(&'R') {
+                    let resistor = first.eq_ignore_ascii_case(&'R');
+                    if resistor && !(value > 0.0 && value.is_finite()) {
+                        // A resistor of zero ohms would join two nodes behind the back of
+                        // every check that names them.
                         return Err(NetlistError(format!(
-                            "resistors are not expected in this extraction: {card}"
+                            "a resistor needs a positive value: {card}"
                         )));
                     }
                     if value == 0.0 {
                         continue;
                     }
-                    seen.insert(tokens[1].to_string());
-                    seen.insert(tokens[2].to_string());
+                    see(tokens[1], &mut seen);
+                    see(tokens[2], &mut seen);
                     lines.push(format!(
                         "{} {} {} {}",
                         tokens[0],
-                        rename(tokens[1]),
-                        rename(tokens[2]),
+                        rename(&mut names, tokens[1]),
+                        rename(&mut names, tokens[2]),
                         tokens[3]
                     ));
-                    capacitors += 1;
-                    capacitance_f += value;
+                    if resistor {
+                        resistors += 1;
+                    } else {
+                        capacitors += 1;
+                        capacitance_f += value;
+                    }
                 }
                 _ => return Err(NetlistError(format!("unsupported element: {card}"))),
             }
@@ -334,7 +474,7 @@ impl PostLayout {
             return Err(NetlistError("no devices".into()));
         }
         for port in ports {
-            if !seen.contains(port) {
+            if !seen.contains(port.as_str()) {
                 return Err(NetlistError(format!(
                     "port {port} is not a node of the netlist"
                 )));
@@ -347,6 +487,8 @@ impl PostLayout {
             devices,
             capacitors,
             capacitance_f,
+            resistors,
+            nodes: names,
         })
     }
 
@@ -358,11 +500,16 @@ impl PostLayout {
             .map(|(_, n)| n.as_str())
     }
 
+    /// The node that carries label `name` of the layout, if the netlist has one.
+    pub fn internal(&self, name: &str) -> Option<&str> {
+        self.nodes.get(name).map(String::as_str)
+    }
+
     /// The subcircuit as SPICE text.
     pub fn to_spice(&self) -> String {
         let mut s = format!(
-            "* {}: extracted from the layout, {} devices, {} capacitors\n",
-            self.name, self.devices, self.capacitors
+            "* {}: extracted from the layout, {} devices, {} capacitors, {} resistors\n",
+            self.name, self.devices, self.capacitors, self.resistors
         );
         s.push_str(&format!(".subckt {}", self.name));
         for (i, (_, node)) in self.pins.iter().enumerate() {
@@ -452,7 +599,8 @@ C0 OUT VSS 1.5f ; **FLOATING\nC1 a_1_2# IN[0] 0\nC2 a_1_2! OUT 0.25f\n.end\n";
         let mut wanted = ports();
         wanted.push("NOPE".into());
         assert!(PostLayout::parse(FLAT, "buf", &wanted).is_err());
-        assert!(PostLayout::parse("R0 a b 10\nX0 a b c d m w=1\n", "x", &[]).is_err());
+        assert!(PostLayout::parse("R0 a b 0\nX0 a b c d m w=1\n", "x", &[]).is_err());
+        assert!(PostLayout::parse("R0 a b\nX0 a b c d m w=1\n", "x", &[]).is_err());
         assert!(PostLayout::parse(".option scale=5000u\nX0 a b c d m w=1\n", "x", &[]).is_err());
         assert!(PostLayout::parse("V1 a 0 1\n", "x", &[]).is_err());
     }
@@ -465,6 +613,48 @@ C0 OUT VSS 1.5f ; **FLOATING\nC1 a_1_2# IN[0] 0\nC2 a_1_2! OUT 0.25f\n.end\n";
         assert!(!broken.to_spice().contains("X3 "));
         assert!(broken.to_spice().contains("X1 "));
         assert!(p.without_drivers("IN[0]", "sg13_lv_pmos").is_none());
+    }
+
+    #[test]
+    fn marker_resistors_are_kept_between_their_nodes() {
+        let text =
+            "R0 bl.1 bl.2 0.264000\nX0 bl.1 wl q VSS sg13_lv_nmos w=0.3u l=0.13u\nC0 bl.2 VSS 1f\n";
+        let p = PostLayout::parse(text, "cell", &["VSS".to_string()]).unwrap();
+        assert_eq!((p.devices, p.capacitors, p.resistors), (1, 1, 1));
+        assert!((p.capacitance_f - 1e-15).abs() < 1e-21);
+        assert!(
+            p.to_spice().contains("R0 bl_1 bl_2 0.264000\n"),
+            "{}",
+            p.to_spice()
+        );
+        // Removing drivers leaves resistors alone.
+        assert!(p.without_drivers("VSS", "sg13_lv_pmos").is_none());
+        // A node is found under the name the extractor gave it.
+        assert_eq!(p.internal("bl.1"), Some("bl_1"));
+        assert_eq!(p.internal("VSS"), Some("vss"));
+        assert_eq!(p.internal("nope"), None);
+    }
+
+    #[test]
+    fn a_netlist_is_counted_line_by_line_like_it_is_parsed() {
+        let dir = std::env::temp_dir().join(format!("rustsram-count-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("flat.spice");
+        fs::write(&path, FLAT).unwrap();
+        let counted = count(&path).unwrap();
+        let parsed = PostLayout::parse(FLAT, "buf", &ports()).unwrap();
+        assert_eq!(counted, parsed.counts());
+        assert_eq!(
+            (counted.devices, counted.capacitors, counted.resistors),
+            (4, 2, 0)
+        );
+        assert!(counted.same_as(&parsed.counts()));
+        let mut other = counted;
+        other.capacitance_f *= 1.0 + 1e-6;
+        assert!(!counted.same_as(&other));
+        fs::write(&path, "V1 a 0 1\n").unwrap();
+        assert!(count(&path).is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

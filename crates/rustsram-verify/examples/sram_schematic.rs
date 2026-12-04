@@ -46,9 +46,6 @@ fn main() {
     ))
     .unwrap();
     let mut options = SramOptions::default();
-    if let Ok(v) = std::env::var("SRAM_DECODE_DELAY") {
-        options.decode_delay_cells = v.parse().unwrap();
-    }
     if let Ok(v) = std::env::var("SRAM_GUARD") {
         options.precharge_guard_cells = v.parse().unwrap();
     }
@@ -74,6 +71,7 @@ fn main() {
         &library,
         power,
         ground,
+        &tech.stdcells.tied,
         &format!("{name}: schematic"),
         &array,
     )
@@ -119,13 +117,17 @@ fn main() {
         devices,
         capacitors: 0,
         capacitance_f: 0.0,
+        resistors: 0,
+        nodes: Default::default(),
     };
     let timeline = Timeline {
         period: period_ps * 1e-12,
         slew: tech.simulation.input_slew_ps * 1e-12,
+        sample_fraction: Timeline::BEFORE_NEXT_EDGE,
+        lead: Timeline::POWER_UP_PERIODS * period_ps * 1e-12,
     };
     let probes: Vec<String> = [
-        "n_go",
+        "n_run",
         "n_pre",
         "n_wlen_b",
         "n_wl0",
@@ -154,7 +156,7 @@ fn main() {
             scope.spawn(move || {
                 let dir = out.join(&point.label);
                 fs::create_dir_all(&dir).unwrap();
-                let deck = circuit::deck(tech, pdk_root, post, &sram.design, vectors, &point, timeline, &dut.display().to_string()).unwrap();
+                let deck = circuit::deck(tech, pdk_root, post, &sram.design, vectors, &point, timeline, &dut.display().to_string(), &[], None).unwrap();
                 // Keep a few internal nodes for inspection.
                 let deck = deck.replacen(".save", &format!(".save {}", probes.join(" ")), 1);
                 fs::write(dir.join("tb.spice"), deck).unwrap();
@@ -162,7 +164,7 @@ fn main() {
                 match tools::run(&tech.simulation.tool, &["-b".into(), "tb.spice".into()], &dir, &dir.join("tb.log"), limits) {
                     Ok(run) => {
                         let waves = Waveforms::read(&dir.join("tb.raw")).unwrap();
-                        match circuit::judge(&waves, post, tech, vectors, point.corner.vdd, timeline, &point.label) {
+                        match circuit::judge(&waves, post, tech, vectors, point.corner.vdd, timeline, &point.label, &[]) {
                             Ok(o) => println!(
                                 "{}: {} of {} samples wrong {:?}; clock to data {:?} ns; average power {:.1} uW; {:.0} s",
                                 o.label,

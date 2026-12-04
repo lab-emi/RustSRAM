@@ -1,0 +1,9 @@
+#!/bin/sh
+# Stand-in for the Linux command `pmap` on hosts that do not have it (macOS). The LVS deck
+# of GF180MCU puts the memory use of the KLayout process into every log line by calling
+# `pmap <pid> | tail -1` and cutting columns 10 to 50 from the answer; without the command
+# the deck stops at its first log line. This prints one line of the same shape with the
+# resident size from `ps`, so the log stays meaningful. It changes nothing the deck checks.
+# Use: put this directory in front of PATH for the deck run.
+rss=$(ps -o rss= -p "${1:-$$}" 2>/dev/null | tr -d ' ')
+printf ' total    %14sK\n' "${rss:-0}"

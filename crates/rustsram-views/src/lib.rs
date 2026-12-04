@@ -33,6 +33,9 @@ pub enum ViewError {
     /// A netlist could not be written.
     #[error("netlist: {0}")]
     Spice(#[from] spice::SpiceError),
+    /// The macro has something this version writes no views for.
+    #[error("{0}")]
+    Unsupported(String),
 }
 
 /// File name of each view of a macro, by view key.
@@ -74,8 +77,14 @@ pub fn build(
                 rows,
                 columns,
                 reference_columns,
+                ports,
             } => {
-                let kit = tech.bitcell_kit.as_ref().ok_or_else(|| {
+                let kit = if ports == 2 {
+                    tech.bitcell_kit_2p.as_ref()
+                } else {
+                    tech.bitcell_kit.as_ref()
+                }
+                .ok_or_else(|| {
                     ViewError::Spice(spice::SpiceError::MissingSubckt(block.cell.clone()))
                 })?;
                 let all = columns + reference_columns;
@@ -100,11 +109,12 @@ pub fn build(
                         wordline_f: 0.0,
                     },
                 ));
-                logic_blocks.push_str(&verilog::array_model(
+                logic_blocks.push_str(&verilog::array_model_ports(
                     &block.cell,
                     rows,
                     columns,
                     reference_columns,
+                    ports,
                     power,
                     ground,
                     verilog::ARRAY_PULL_PS,
@@ -119,9 +129,10 @@ pub fn build(
         "cdl",
         spice::standalone_with(
             &m.design,
-            &read(&tech.stdcells.cdl)?,
+            &(read(&tech.stdcells.cdl)? + &cells.drawn_netlists()),
             power,
             ground,
+            &tech.stdcells.tied,
             "LVS netlist",
             &lvs_blocks,
         )?
@@ -131,9 +142,10 @@ pub fn build(
         "spice",
         spice::standalone_with(
             &m.design,
-            &read(&tech.stdcells.spice)?,
+            &(read(&tech.stdcells.spice)? + &cells.drawn_spice()),
             power,
             ground,
+            &tech.stdcells.tied,
             "Simulation netlist",
             &sim_blocks,
         )?
@@ -148,6 +160,11 @@ pub fn build(
     gates.insts.retain(|i| !i.pins.is_empty());
     let mut structural = verilog::structural(&gates, &format!("{}_gates", m.name), "");
     structural.push_str(&logic_blocks);
+    // The drawn periphery's cells are not in the PDK: their models come with the netlist,
+    // as their subcircuits come with the CDL and SPICE views.
+    if gates.insts.iter().any(|i| cells.is_drawn(&i.cell)) {
+        structural.push_str(&cells.drawn_verilog());
+    }
     out.insert("verilog_gates", structural.into_bytes());
     Ok(out)
 }

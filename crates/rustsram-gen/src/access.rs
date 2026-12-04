@@ -173,7 +173,10 @@ impl PinLayerIndex {
             index.max_shift = (up, down);
             // Along the track the landing stays within the reach of a pad.
             let reach = pad_length / 2 - via.size / 2 - via.endcap_above;
-            index.max_slide = (reach / grid).max(0) * grid;
+            index.max_slide = match tech.grid.cut_slide {
+                Some(slide) => slide / grid * grid,
+                None => (reach / grid).max(0) * grid,
+            };
         }
         index.shifts = index.shift_list();
         if via.size % 2 != 0 {
@@ -396,6 +399,49 @@ impl PinLayerIndex {
                             cost: 0.25,
                         });
                     }
+                }
+            }
+        }
+        out
+    }
+
+    /// Where a pin that no node reaches can be reached between two neighbouring tracks of
+    /// the layer above: the left node `(ix, iy)` (the right one is `(ix + 1, iy)`) and the
+    /// centre of a cut half-way between the two tracks on the row of the nodes, enclosed by
+    /// the pin's own metal. The caller takes both nodes for the net and joins them with a
+    /// bar of the layer above over the cut.
+    pub fn bridges(&self, inst: u32, pin: u32) -> Vec<(u32, u32, rustsram_tech::Point)> {
+        let (start, end) = self.ranges[inst as usize];
+        let own: Vec<Rect> = self.metal[start as usize..end as usize]
+            .iter()
+            .filter(|m| m.pin == pin)
+            .map(|m| m.rect)
+            .collect();
+        let Some(bbox) = own.iter().copied().reduce(|a, b| a.union(&b)) else {
+            return Vec::new();
+        };
+        let long = self.half_cut + self.endcap;
+        let short = self.half_cut + self.enclosure;
+        let half = self.pitch_x / 2;
+        let ix0 = (bbox.x0 - self.off_x - half)
+            .div_euclid(self.pitch_x)
+            .max(0);
+        let ix1 = (bbox.x1 - self.off_x - half).div_euclid(self.pitch_x);
+        let iy0 = (bbox.y0 - self.off_y).div_euclid(self.pitch_y).max(0);
+        let iy1 = (bbox.y1 - self.off_y).div_euclid(self.pitch_y);
+        let mut out = Vec::new();
+        for iy in iy0..=iy1 {
+            for ix in ix0..=ix1 {
+                let (cx, cy) = (
+                    self.off_x + ix * self.pitch_x + half,
+                    self.off_y + iy * self.pitch_y,
+                );
+                let landings = [
+                    Rect::centered(cx, cy, long, short),
+                    Rect::centered(cx, cy, short, long),
+                ];
+                if landings.iter().any(|l| Self::covered(*l, &own)) {
+                    out.push((ix as u32, iy as u32, rustsram_tech::Point::new(cx, cy)));
                 }
             }
         }

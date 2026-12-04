@@ -1,0 +1,14 @@
+# The SRAM of the RustEDA integration (plan 1D): the Ibex benchmark of the superproject
+# (integration/ibex_sg13g2_ez130) uses two RM_IHPSG13_1P_1024x32_c2_bm_bist. 1024 words of 32 bits,
+# one read/write port, bit write mask, chip enable. Four words per row (256 rows, 128 columns), the
+# prebuilt macro's organisation, so that the outline fits its places in the benchmark's floorplan;
+# the scoreboard's rs_1p_1024x32 has eight (128 rows), which is twice as wide.
+name = "sram_1024x32_mux4_bit_ce"
+product = "sram"
+pdk = "ihp-sg13g2"
+words = 1024
+width = 32
+ports = "1rw"
+column_mux = 4
+write_mask = "bit"
+chip_enable = true

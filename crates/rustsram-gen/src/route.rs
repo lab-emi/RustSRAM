@@ -259,6 +259,23 @@ impl Router {
         Ok(())
     }
 
+    /// Whether `net` may take a node as its own before routing: nobody else owns it, it is
+    /// not closed, and its neighbours along the track are not another net's.
+    pub fn open_to(&self, layer: u32, ix: u32, iy: u32, net: u32) -> bool {
+        let id = self.grid.id(layer, ix, iy);
+        let mine = |n: u32| {
+            let h = self.hard[n as usize];
+            h == 0 || h == net + 1
+        };
+        mine(id)
+            && self
+                .grid
+                .along(id)
+                .into_iter()
+                .flatten()
+                .all(|n| mine(n) || self.hard[n as usize] == u32::MAX)
+    }
+
     /// Closes a node to every net, unless a net owns it already. As with a claimed node,
     /// its track neighbours are closed to the nets that do not own them.
     pub fn block(&mut self, layer: u32, ix: u32, iy: u32) {

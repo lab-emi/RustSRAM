@@ -12,3 +12,14 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+rustsram-cells.workspace = true
+rustsram-spec.workspace = true
+rustsram-tech.workspace = true
+rustsram-gen.workspace = true
+rustsram-views.workspace = true
+rustsram-verify.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

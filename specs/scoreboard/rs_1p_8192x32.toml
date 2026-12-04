@@ -1,0 +1,11 @@
+# Counterpart of the PDK's prebuilt RM_IHPSG13_1P_8192x32_c4: 8192 words of 32 bits, one read/write port.
+# The prebuilt macro has 16 words per row (512 rows, 512 columns).
+# Words per row are our choice: 16 here (512 rows, 512 columns).
+name = "rs_1p_8192x32"
+product = "sram"
+pdk = "ihp-sg13g2"
+words = 8192
+width = 32
+ports = "1rw"
+column_mux = 16
+chip_enable = true

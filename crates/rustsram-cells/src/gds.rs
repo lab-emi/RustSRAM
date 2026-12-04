@@ -236,7 +236,9 @@ impl Element {
                     return Err("XY length is not a multiple of 8".into());
                 }
                 self.xy = body
-                    .chunks_exact(8)
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
                     .map(|c| {
                         Point::new(
                             i32::from_be_bytes([c[0], c[1], c[2], c[3]]) as Dbu,

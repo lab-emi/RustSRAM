@@ -25,7 +25,15 @@ pub struct SimCount {
     pub checks: u64,
     /// Samples that differed.
     pub mismatches: u64,
+    /// Output bits in those samples.
+    pub bits: u64,
+    /// Bits of them the behavioural model does not define, which were not compared.
+    pub unknown: u64,
 }
+
+/// Largest share of the output bits the model may leave undefined in a run that counts: a
+/// comparison in which the model says "unknown" most of the time shows nothing.
+pub const MAX_UNKNOWN_SHARE: f64 = 0.25;
 
 /// Simulates `design` against the behavioural model of `spec` for `cycles` random cycles.
 /// Files are written to `dir`, which must exist.
@@ -38,6 +46,29 @@ pub fn simulate(
     dir: &Path,
     cycles: u32,
     seed: u32,
+) -> Result<SimCount, ToolError> {
+    simulate_scattered(spec, design, tech, cells, pdk_root, dir, cycles, seed, None)
+}
+
+/// Spread of the per-instance delay factors of a scattered run: every cell is between
+/// this much faster and this much slower than its nominal delay.
+pub const DELAY_SPREAD: f64 = 0.4;
+/// Scattered runs of a check, each with its own seed.
+pub const SCATTER_RUNS: u32 = 6;
+
+/// [`simulate`] with the delay of every cell instance scaled by its own factor between
+/// `1 - spread` and `1 + spread` when `scatter` gives `(seed, spread)`.
+#[allow(clippy::too_many_arguments)]
+pub fn simulate_scattered(
+    spec: &MemorySpec,
+    design: &Design,
+    tech: &Tech,
+    cells: &LeafLibrary,
+    pdk_root: &Path,
+    dir: &Path,
+    cycles: u32,
+    seed: u32,
+    scatter: Option<(u32, f64)>,
 ) -> Result<SimCount, ToolError> {
     let io = |source| ToolError::Io {
         tool: "filesystem".into(),
@@ -53,12 +84,21 @@ pub fn simulate(
             tool: "cells".into(),
             source: std::io::Error::other(e.to_string()),
         })?;
-        let list: Vec<(String, bool)> = leaf
+        // The pins of a drawn cell that are not outputs are switch terminals.
+        let drawn = cells.is_drawn(cell);
+        let list: Vec<(String, verilog::WrapDir)> = leaf
             .lef
             .pins
             .iter()
-            .filter(|p| p.name != tech.stdcells.power && p.name != tech.stdcells.ground)
-            .map(|p| (p.name.clone(), p.dir == PinDir::Output))
+            .filter(|p| tech.stdcells.supply_of(&p.name).is_none())
+            .map(|p| {
+                let dir = match p.dir {
+                    PinDir::Output => verilog::WrapDir::Out,
+                    PinDir::Inout if drawn => verilog::WrapDir::InOut,
+                    _ => verilog::WrapDir::In,
+                };
+                (p.name.clone(), dir)
+            })
             .collect();
         pins.insert(cell.clone(), list);
     }
@@ -71,7 +111,7 @@ pub fn simulate(
     .map_err(io)?;
     fs::write(
         dir.join("gates.v"),
-        verilog::structural(design, &dut, "__d"),
+        verilog::structural_scaled(design, &dut, "__d", scatter),
     )
     .map_err(io)?;
     fs::write(dir.join("model.v"), model(spec, design, &reference)).map_err(io)?;
@@ -83,12 +123,14 @@ pub fn simulate(
                 rows,
                 columns,
                 reference_columns,
+                ports,
             } => {
-                blocks.push_str(&verilog::array_model(
+                blocks.push_str(&verilog::array_model_ports(
                     &block.cell,
                     rows,
                     columns,
                     reference_columns,
+                    ports,
                     &tech.stdcells.power,
                     &tech.stdcells.ground,
                     verilog::ARRAY_PULL_PS,
@@ -97,6 +139,7 @@ pub fn simulate(
         }
     }
     fs::write(dir.join("blocks.v"), blocks).map_err(io)?;
+    fs::write(dir.join("drawn.v"), cells.drawn_verilog()).map_err(io)?;
     // 40 ns period: far above the nominal delays, so only the order of events matters.
     fs::write(
         dir.join("tb.v"),
@@ -110,10 +153,20 @@ pub fn simulate(
         "-s".into(),
         "tb".into(),
     ];
+    for name in &tech.stdcells.verilog_defines {
+        args.push(format!("-D{name}"));
+    }
     for file in &tech.stdcells.verilog {
         args.push(pdk_root.join(file).display().to_string());
     }
-    for file in ["cells_delayed.v", "gates.v", "blocks.v", "model.v", "tb.v"] {
+    for file in [
+        "drawn.v",
+        "cells_delayed.v",
+        "gates.v",
+        "blocks.v",
+        "model.v",
+        "tb.v",
+    ] {
         args.push(file.into());
     }
     tools::run(
@@ -212,6 +265,8 @@ fn parse_result(text: &str) -> Option<SimCount> {
     Some(SimCount {
         checks: field("checks=")?,
         mismatches: field("mismatches=")?,
+        bits: field("bits=").unwrap_or(0),
+        unknown: field("unknown=").unwrap_or(0),
     })
 }
 
@@ -232,8 +287,30 @@ pub fn defect_control(design: &Design) -> Option<Design> {
             .collect();
         (*latches.first()?, *latches.last()?, "Q")
     } else {
-        let find = |name: &str| broken.insts.iter().position(|i| i.name == name);
-        (find("u_dt0")?, find("u_dc0")?, "Z")
+        // The first port of a memory with two, which writes: its drivers carry the port's
+        // prefix.
+        let find = |name: &str| {
+            broken.insts.iter().position(|i| {
+                ["u_", "u_a_", "u_w_"]
+                    .iter()
+                    .any(|prefix| i.name == format!("{prefix}{name}"))
+            })
+        };
+        match (find("dt0"), find("dc0"), find("pm0")) {
+            (Some(t), Some(c), _) => (t, c, "Z"),
+            (_, _, Some(pm)) => {
+                // The drawn periphery: the first column's precharge and write multiplexer
+                // with its bitlines swapped, which writes that column inverted.
+                let pins = &mut broken.insts[pm].pins;
+                let t = pins.iter().position(|(p, _)| p == "BLT")?;
+                let c = pins.iter().position(|(p, _)| p == "BLC")?;
+                let (nt, nc) = (pins[t].1, pins[c].1);
+                pins[t].1 = nc;
+                pins[c].1 = nt;
+                return Some(broken);
+            }
+            _ => return None,
+        }
     };
     if first == last {
         return None;
@@ -265,7 +342,14 @@ pub fn check(
     let mut record = CheckRecord::unverified("not run");
     record.scope.insert(
         "stimulus".into(),
-        format!("{cycles} random cycles after one write to every word, seed 1"),
+        format!(
+            "{cycles} random cycles after one write to every word{}, seed 1",
+            if spec.product == Product::Sram {
+                " and one read of every word"
+            } else {
+                ""
+            }
+        ),
     );
     record
         .scope
@@ -296,8 +380,19 @@ pub fn check(
             record
                 .values
                 .insert("mismatches".into(), count.mismatches as f64);
+            record.values.insert("bits".into(), count.bits as f64);
+            record
+                .values
+                .insert("unknown_bits".into(), count.unknown as f64);
             if count.checks == 0 {
                 record.summary = "the testbench compared nothing".into();
+                return record;
+            }
+            if count.unknown as f64 > MAX_UNKNOWN_SHARE * count.bits as f64 {
+                record.summary = format!(
+                    "the behavioural model left {} of {} output bits undefined: too few were compared",
+                    count.unknown, count.bits
+                );
                 return record;
             }
             record.status = if count.mismatches == 0 {
@@ -309,10 +404,63 @@ pub fn check(
                 "{} of {} output samples differ from the behavioural model",
                 count.mismatches, count.checks
             );
+            if count.unknown > 0 {
+                record.summary.push_str(&format!(
+                    " ({} of {} bits undefined by the model and not compared)",
+                    count.unknown, count.bits
+                ));
+            }
         }
         Err(e) => {
             record.summary = e.to_string();
             return record;
+        }
+    }
+    // The same comparison with every cell faster or slower by its own factor: a netlist
+    // that only works because two paths happen to take the same nominal time fails here.
+    record.scope.insert(
+        "delay_scatter".into(),
+        format!(
+            "{SCATTER_RUNS} more runs with the delay of every cell instance scaled by its own factor between {:.1} and {:.1}",
+            1.0 - DELAY_SPREAD,
+            1.0 + DELAY_SPREAD
+        ),
+    );
+    for run in 1..=SCATTER_RUNS {
+        let scatter_dir = dir.join(format!("scatter{run}"));
+        if let Err(e) = fs::create_dir_all(&scatter_dir) {
+            record.status = CheckStatus::Unverified;
+            record.summary = format!("{}: {e}", scatter_dir.display());
+            return record;
+        }
+        match simulate_scattered(
+            spec,
+            design,
+            tech,
+            cells,
+            pdk_root,
+            &scatter_dir,
+            cycles,
+            1,
+            Some((run, DELAY_SPREAD)),
+        ) {
+            Ok(count) => {
+                record
+                    .values
+                    .insert(format!("scatter{run}.mismatches"), count.mismatches as f64);
+                if count.mismatches > 0 && record.status == CheckStatus::Passed {
+                    record.status = CheckStatus::Failed;
+                    record.summary = format!(
+                        "{} of {} output samples differ from the behavioural model with scattered cell delays (run {run})",
+                        count.mismatches, count.checks
+                    );
+                }
+            }
+            Err(e) => {
+                record.status = CheckStatus::Unverified;
+                record.summary = format!("scattered run {run}: {e}");
+                return record;
+            }
         }
     }
     record.control_rejected = match defect_control(design) {
@@ -349,7 +497,18 @@ mod tests {
             parse_result("x\nRESULT checks=12 mismatches=3\n"),
             Some(SimCount {
                 checks: 12,
-                mismatches: 3
+                mismatches: 3,
+                bits: 0,
+                unknown: 0
+            })
+        );
+        assert_eq!(
+            parse_result("RESULT checks=12 mismatches=0 bits=96 unknown=5\n"),
+            Some(SimCount {
+                checks: 12,
+                mismatches: 0,
+                bits: 96,
+                unknown: 5
             })
         );
         assert_eq!(parse_result("no result"), None);

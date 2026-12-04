@@ -1,0 +1,6 @@
+name = "rf_32x32_2r1w"
+product = "regfile"
+pdk = "gf180mcu-7t5v0"
+words = 32
+width = 32
+ports = "2r1w"

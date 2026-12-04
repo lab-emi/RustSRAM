@@ -99,6 +99,11 @@ pub struct PdkRecord {
     pub files: BTreeMap<String, Option<String>>,
     /// Whether every pinned file matched.
     pub matches_description: bool,
+    /// SHA-256 of every file built on the host from pinned PDK sources (compiled device
+    /// models), as installed (`None`: missing). Recorded, not compared: the content depends
+    /// on the compiler and the machine.
+    #[serde(default)]
+    pub built: BTreeMap<String, Option<String>>,
 }
 
 /// The manifest of a compiled macro.
@@ -210,6 +215,7 @@ mod tests {
             installed_revision: Some("abc".into()),
             files: BTreeMap::new(),
             matches_description: true,
+            built: BTreeMap::new(),
         };
         Manifest::new(spec, pdk)
     }

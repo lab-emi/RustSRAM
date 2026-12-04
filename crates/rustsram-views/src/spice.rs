@@ -90,7 +90,7 @@ pub fn netlist(
     if let Some(path) = include {
         writeln!(s, ".include \"{path}\"").unwrap();
     }
-    s.push_str(&subckt(design, library, power, ground)?);
+    s.push_str(&subckt(design, library, power, ground, &BTreeMap::new())?);
     Ok(s)
 }
 
@@ -160,6 +160,7 @@ pub fn subckt(
     library: &BTreeMap<String, Vec<String>>,
     power: &str,
     ground: &str,
+    tied: &BTreeMap<String, String>,
 ) -> Result<String, SpiceError> {
     let mut s = String::new();
     let ports: Vec<&str> = design.ports.iter().map(|p| p.name.as_str()).collect();
@@ -194,6 +195,9 @@ pub fn subckt(
                 power
             } else if pin == ground {
                 ground
+            } else if let Some(supply) = tied.get(pin) {
+                // A well pin of a library whose cells leave their wells to tap cells.
+                if supply == "power" { power } else { ground }
             } else {
                 return Err(SpiceError::Unconnected {
                     inst: inst.name.clone(),
@@ -253,6 +257,154 @@ fn simulation_cards(text: &str) -> String {
     s
 }
 
+/// [`kit_array`] for a kit of cells with two ports: ports `A_BLT_c A_BLC_c` per column, the
+/// same for `B`, then `A_WL_r` and `B_WL_r` per row, then the supplies (the order of the
+/// array block of a generated netlist). The cell of an odd row is mirrored top to bottom;
+/// columns are mirrored only if the kit says so.
+///
+/// The lines of the kit carry a marker resistor per cell, so the end at which a line is
+/// reached is part of the circuit. Port `A` is reached below and left of the array: its
+/// pins are the lower ends of its bitlines and the left ends of its word lines. Port `B`
+/// is reached above and right: its pins are the upper and the right ends. That is how a
+/// two-port macro is built (`physical::implement_sram`), and LVS tells the difference.
+fn kit_array_two(
+    kit: &rustsram_tech::BitcellKit,
+    name: &str,
+    rows: u32,
+    columns: u32,
+    power: &str,
+    ground: &str,
+    view: KitView,
+) -> String {
+    let mut s = String::new();
+    writeln!(s, "* Bitcell array of {rows} x {columns} two-port cells of the PDK kit (devices as in the PDK's memory netlists, Apache-2.0, IHP PDK Authors).").unwrap();
+    match view {
+        KitView::Lvs => {
+            s.push_str(kit.cell_netlist.trim_start());
+            s.push('\n');
+            s.push_str(kit.edge_netlist.trim_start());
+        }
+        KitView::Schematic { .. } => {
+            s.push_str(&simulation_cards(&kit.cell_netlist));
+            s.push('\n');
+            s.push_str(&simulation_cards(&kit.edge_netlist));
+        }
+    }
+    s.push('\n');
+    write!(s, ".SUBCKT {name}").unwrap();
+    let mut column = 0;
+    let mut port = |s: &mut String, p: String| {
+        if column >= 8 {
+            s.push_str("\n+");
+            column = 0;
+        }
+        write!(s, " {p}").unwrap();
+        column += 1;
+    };
+    let names = ["A", "B"];
+    for p in names {
+        for c in 0..columns {
+            port(&mut s, format!("{p}_BLT_{c}"));
+            port(&mut s, format!("{p}_BLC_{c}"));
+        }
+    }
+    for p in names {
+        for r in 0..rows {
+            port(&mut s, format!("{p}_WL_{r}"));
+        }
+    }
+    port(&mut s, power.to_string());
+    port(&mut s, ground.to_string());
+    s.push('\n');
+    // Segment `k` of a bitline (between the cells of rows k - 1 and k) or of a word line
+    // (between the cells of columns k - 1 and k). The pin of port A is segment 0, that of
+    // port B the last segment.
+    let bl = |p: &str, kind: &str, c: u32, k: u32| {
+        if k == if p == "A" { 0 } else { rows } {
+            format!("{p}_{kind}_{c}")
+        } else {
+            format!("{}_{}_{c}_{k}", p.to_lowercase(), kind.to_lowercase())
+        }
+    };
+    let wl = |p: &str, r: u32, k: u32| {
+        if k == if p == "A" { 0 } else { columns } {
+            format!("{p}_WL_{r}")
+        } else {
+            format!("{}_wl_{r}_{k}", p.to_lowercase())
+        }
+    };
+    for c in 0..columns {
+        for r in 0..rows {
+            let (bottom, top) = if r % 2 == 1 { (r + 1, r) } else { (r, r + 1) };
+            let (left, right) = if kit.mirror_columns && c % 2 == 1 {
+                (c + 1, c)
+            } else {
+                (c, c + 1)
+            };
+            write!(s, "Xbit_{r}_{c}").unwrap();
+            for p in names {
+                write!(
+                    s,
+                    " {} {} {} {} {} {}",
+                    bl(p, "BLC", c, bottom),
+                    bl(p, "BLC", c, top),
+                    bl(p, "BLT", c, bottom),
+                    bl(p, "BLT", c, top),
+                    wl(p, r, left),
+                    wl(p, r, right),
+                )
+                .unwrap();
+            }
+            writeln!(s, " {power} {ground} {}", kit.cell_subckt).unwrap();
+            if let KitView::Schematic {
+                bitline_f,
+                wordline_f,
+            } = view
+            {
+                for p in names {
+                    let l = p.to_lowercase();
+                    if bitline_f > 0.0 {
+                        writeln!(
+                            s,
+                            "C{l}blt_{r}_{c} {} {ground} {bitline_f:e}",
+                            bl(p, "BLT", c, r + 1)
+                        )
+                        .unwrap();
+                        writeln!(
+                            s,
+                            "C{l}blc_{r}_{c} {} {ground} {bitline_f:e}",
+                            bl(p, "BLC", c, r + 1)
+                        )
+                        .unwrap();
+                    }
+                    if wordline_f > 0.0 {
+                        writeln!(
+                            s,
+                            "C{l}wl_{r}_{c} {} {ground} {wordline_f:e}",
+                            wl(p, r, c + 1)
+                        )
+                        .unwrap();
+                    }
+                }
+            }
+        }
+    }
+    for r in 0..rows {
+        for (side, k) in [("l", 0), ("r", columns)] {
+            writeln!(
+                s,
+                "Xedge_{side}_{r} {} {} {power} {ground} {}",
+                wl("A", r, k),
+                wl("B", r, k),
+                kit.edge_subckt
+            )
+            .unwrap();
+        }
+    }
+    writeln!(s, ".ENDS {name}\n").unwrap();
+    s
+}
+
 /// The subcircuit of a bitcell array built from the kit of a technology: `rows` word lines
 /// and `columns` bitline pairs, ports `BLT_c BLC_c` per column, then `WL_r` per row, then
 /// the supplies. The kit's cell and edge subcircuits come first. The cell of an odd row is
@@ -267,6 +419,9 @@ pub fn kit_array(
     ground: &str,
     view: KitView,
 ) -> String {
+    if kit.ports == 2 {
+        return kit_array_two(kit, name, rows, columns, power, ground, view);
+    }
     let mut s = String::new();
     writeln!(s, "* Bitcell array of {rows} x {columns} cells of the PDK kit (devices as in the PDK's memory netlists, Apache-2.0, IHP PDK Authors).").unwrap();
     match view {
@@ -385,9 +540,10 @@ pub fn standalone(
     library_text: &str,
     power: &str,
     ground: &str,
+    tied: &BTreeMap<String, String>,
     title: &str,
 ) -> Result<String, SpiceError> {
-    standalone_with(design, library_text, power, ground, title, "")
+    standalone_with(design, library_text, power, ground, tied, title, "")
 }
 
 /// [`standalone`] with the subcircuits of the design's hard blocks in `blocks`, written
@@ -397,6 +553,7 @@ pub fn standalone_with(
     library_text: &str,
     power: &str,
     ground: &str,
+    tied: &BTreeMap<String, String>,
     title: &str,
     blocks: &str,
 ) -> Result<String, SpiceError> {
@@ -414,19 +571,62 @@ pub fn standalone_with(
     .unwrap();
     writeln!(
         s,
-        "* Cell subcircuits are copied from the PDK cell library (Apache-2.0, IHP PDK Authors)."
+        "* Cell subcircuits are copied from the cell library of the PDK (Apache-2.0, its authors)."
     )
     .unwrap();
     writeln!(s).unwrap();
     s.push_str(&extract_subckts(library_text, &names)?);
     s.push_str(blocks);
-    s.push_str(&subckt(&kept, &subckt_pins(library_text), power, ground)?);
+    s.push_str(&subckt(
+        &kept,
+        &subckt_pins(library_text),
+        power,
+        ground,
+        tied,
+    )?);
     Ok(s)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_two_port_array_chains_the_lines_of_both_ports() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let tech = rustsram_tech::Tech::load(&root.join("tech/ihp-sg13g2.toml")).unwrap();
+        let kit = tech.bitcell_kit_2p.as_ref().unwrap();
+        let text = kit_array(kit, "arr", 2, 2, "VDD", "VSS", KitView::Lvs);
+        // Ports: the bitlines of A, of B, the word lines of A, of B, the supplies.
+        let pins = &subckt_pins(&text)["arr"];
+        assert_eq!(
+            pins,
+            &[
+                "A_BLT_0", "A_BLC_0", "A_BLT_1", "A_BLC_1", "B_BLT_0", "B_BLC_0", "B_BLT_1",
+                "B_BLC_1", "A_WL_0", "A_WL_1", "B_WL_0", "B_WL_1", "VDD", "VSS"
+            ]
+        );
+        // Port A is reached from below and from the left: row 0 of column 0 starts at its
+        // pins. Port B is reached from above and from the right: there its lines start
+        // inside, as segment 0.
+        assert!(text.contains(
+            "Xbit_0_0 A_BLC_0 a_blc_0_1 A_BLT_0 a_blt_0_1 A_WL_0 a_wl_0_1 b_blc_0_0 b_blc_0_1 b_blt_0_0 b_blt_0_1 b_wl_0_0 b_wl_0_1 VDD VSS rustsram_kit_bitcell_2p"
+        ));
+        // Row 1 is mirrored and continues the chains: its top is the segment after row 0,
+        // its bottom the last segment, which is the pin of port B.
+        assert!(text.contains(
+            "Xbit_1_0 a_blc_0_2 a_blc_0_1 a_blt_0_2 a_blt_0_1 A_WL_1 a_wl_1_1 B_BLC_0 b_blc_0_1 B_BLT_0 b_blt_0_1 b_wl_1_0 b_wl_1_1 VDD VSS"
+        ));
+        // Columns are not mirrored in this kit: column 1 continues the word lines, and
+        // ends in the pin of port B.
+        assert!(text.contains(
+            "Xbit_0_1 A_BLC_1 a_blc_1_1 A_BLT_1 a_blt_1_1 a_wl_0_1 a_wl_0_2 b_blc_1_0 b_blc_1_1 b_blt_1_0 b_blt_1_1 b_wl_0_1 B_WL_0"
+        ));
+        // Both word lines of a row end in the edge devices at both ends.
+        assert!(text.contains("Xedge_l_0 A_WL_0 b_wl_0_0 VDD VSS rustsram_kit_edge_2p"));
+        assert!(text.contains("Xedge_r_1 a_wl_1_2 B_WL_1 VDD VSS rustsram_kit_edge_2p"));
+        assert_eq!(text.matches("Xbit_").count(), 4);
+    }
 
     #[test]
     fn subckt_headers_are_parsed_with_continuations() {

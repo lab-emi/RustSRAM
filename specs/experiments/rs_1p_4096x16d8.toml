@@ -1,0 +1,15 @@
+# Counterpart of the PDK's prebuilt RM_IHPSG13_1P_4096x16_c3_bm_bist: 4096 words of 16 bits, one read/write port, bit write mask.
+# The prebuilt macro has 8 words per row (512 rows, 128 columns) and a BIST interface, which RustSRAM does not build.
+# Words per row are our choice: 16 here (256 rows, 256 columns).
+# Drawn: eight words per row, not sixteen: at sixteen 119 nets still shared tracks after 240
+# rounds (2026-11-19); at eight it routes in 94 rounds, 393.12 x 614.04 um = 241,391 um2
+# (prebuilt 257,609).
+name = "rs_1p_4096x16d8"
+product = "sram"
+pdk = "ihp-sg13g2"
+words = 4096
+width = 16
+ports = "1rw"
+column_mux = 8
+write_mask = "bit"
+chip_enable = true

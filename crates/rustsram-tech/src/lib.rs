@@ -122,6 +122,12 @@ pub struct Grid {
     pub offset_x: Dbu,
     /// y of horizontal track 0.
     pub offset_y: Dbu,
+    /// Largest offset of the cut above a cell pin along the track of the layer above it,
+    /// where the description sets it. Without it the offset stays within the reach of a
+    /// pad of that layer. A library whose pins lie between the tracks needs half a pitch;
+    /// the description that sets it answers for the spacing along the track.
+    #[serde(default)]
+    pub cut_slide: Option<Dbu>,
 }
 
 /// The standard-cell library register files are built from.
@@ -158,6 +164,18 @@ pub struct StdCells {
     pub well_cap: Option<(String, Dbu)>,
     /// Roles of the cells the register-file generator instantiates.
     pub roles: BTreeMap<String, CellRole>,
+    /// Supply pins that every cell has beside its power and ground pin, with the supply
+    /// each belongs to (`power` or `ground`): the well pins of a library whose cells do
+    /// not tie their wells.
+    #[serde(default)]
+    pub tied: BTreeMap<String, String>,
+    /// The cell that ties the wells to the rails, where the other cells do not.
+    #[serde(default)]
+    pub tap: Option<TapCell>,
+    /// Macros to define when the Verilog models of the cells are compiled (a library whose
+    /// timing blocks the simulator does not accept has a switch for its plain models).
+    #[serde(default)]
+    pub verilog_defines: Vec<String>,
 }
 
 /// A library cell bound to a logical role, with the pin names of that role.
@@ -171,10 +189,77 @@ pub struct CellRole {
     /// Not a timing claim; timing comes from characterisation.
     #[serde(default = "default_sim_delay")]
     pub sim_delay_ps: u32,
+    /// Load in farads the cell drives within the delay the description sizes drivers for
+    /// (from the PDK's timing tables at the slow corner). Needed for the roles a generator
+    /// chooses between by load.
+    #[serde(default)]
+    pub drive_f: Option<f64>,
+    /// Capacitance of the cell's data input in farads, for the roles that are driven by a
+    /// sized stage.
+    #[serde(default)]
+    pub input_f: Option<f64>,
+    /// Inputs of the cell that the role does not use, with the level they are tied to
+    /// (`low` or `high`): the test enable of a clock gate, for example.
+    #[serde(default)]
+    pub tied: BTreeMap<String, String>,
+}
+
+impl Models {
+    /// The lines of a simulation deck that load the device models of one corner section:
+    /// the files to include first, then the corner library.
+    pub fn deck_lines(&self, pdk_root: &Path, section: &str) -> String {
+        let mut s = String::new();
+        for file in &self.include {
+            s.push_str(&format!(".include {}\n", pdk_root.join(file).display()));
+        }
+        s.push_str(&format!(
+            ".lib {} {}\n",
+            pdk_root.join(&self.mos_lib).display(),
+            section
+        ));
+        s
+    }
+}
+
+impl StdCells {
+    /// The supply net of a cell pin that is not a signal: the power or the ground net for
+    /// the two rails and for the pins tied to them, `None` for any other pin.
+    pub fn supply_of(&self, pin: &str) -> Option<&str> {
+        if pin == self.power {
+            return Some(&self.power);
+        }
+        if pin == self.ground {
+            return Some(&self.ground);
+        }
+        match self.tied.get(pin).map(String::as_str) {
+            Some("power") => Some(&self.power),
+            Some("ground") => Some(&self.ground),
+            _ => None,
+        }
+    }
+}
+
+/// A cell that ties the wells of a row to its rails.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TapCell {
+    /// Library cell name.
+    pub cell: String,
+    /// Width in placement sites.
+    pub sites: u32,
+    /// Largest distance from any point of a row to a tap cell of that row.
+    pub max_distance: Dbu,
+    /// Sites left free (for fillers) after every cell of a row when the taps are inserted:
+    /// room for the router in a library whose pins leave it little.
+    #[serde(default)]
+    pub padding: u32,
 }
 
 fn default_sim_delay() -> u32 {
     100
+}
+
+fn default_sram_period() -> f64 {
+    10_000.0
 }
 
 /// One process, voltage and temperature point the PDK models.
@@ -194,6 +279,11 @@ pub struct Corner {
     /// has one.
     #[serde(default)]
     pub mismatch_section: Option<String>,
+    /// Whether a timing view (Liberty) is written for this point. The PDK's cell library
+    /// named by `stdcell_liberty` then supplies the constraints and the leakage of the
+    /// cells at this point.
+    #[serde(default)]
+    pub timing_view: bool,
 }
 
 /// Simulation models.
@@ -205,6 +295,9 @@ pub struct Models {
     pub osdi_dir: String,
     /// OSDI files the MOS models need.
     pub osdi: Vec<String>,
+    /// Files to include before the corner library, relative to the PDK root.
+    #[serde(default)]
+    pub include: Vec<String>,
 }
 
 /// Parasitic extraction of a layout for simulation.
@@ -219,6 +312,11 @@ pub struct Extract {
     pub parasitics: String,
     /// Device name of the pull-up transistor of logic gates in the extracted netlist.
     pub pull_up_model: String,
+    /// Further `ext2spice` settings of the extractor, each the words after the command
+    /// (`scale off` for a technology whose extractor would write lengths in internal
+    /// units with a scale option, which the netlist reader refuses).
+    #[serde(default)]
+    pub ext2spice: Vec<String>,
 }
 
 /// Settings of the circuit simulator for post-layout runs.
@@ -249,6 +347,9 @@ pub struct Simulation {
     pub level_margin: f64,
     /// Clock period of functional runs of a register file in picoseconds.
     pub regfile_period_ps: f64,
+    /// Clock period of functional runs of an SRAM in picoseconds.
+    #[serde(default = "default_sram_period")]
+    pub sram_period_ps: f64,
     /// Samples of device mismatch per functional check.
     pub mismatch_samples: u32,
 }
@@ -294,6 +395,11 @@ pub struct PdkPin {
     pub revision: String,
     /// SHA-256 of every PDK file RustSRAM reads, by path relative to the PDK root.
     pub files: BTreeMap<String, String>,
+    /// Files that are built on the host from pinned PDK sources (compiled device models),
+    /// by path relative to the PDK root. Their content depends on the compiler and the
+    /// machine, so they are hashed and recorded with every binding but not compared.
+    #[serde(default)]
+    pub built: Vec<String>,
 }
 
 /// One PDK, as the generators and checks see it.
@@ -332,6 +438,148 @@ pub struct Tech {
     /// The bitcell kit, if the PDK has one that may be reused.
     #[serde(default)]
     pub bitcell_kit: Option<BitcellKit>,
+    /// The bitcell kit of two-port and dual-port memories, when the PDK has one: a cell
+    /// with two read/write ports.
+    #[serde(default)]
+    pub bitcell_kit_2p: Option<BitcellKit>,
+    /// Front-end rules for drawing transistors (`rustsram_cells::draw`), when known.
+    #[serde(default)]
+    pub devices: Option<DeviceRules>,
+    /// Dummy gate polysilicon in the empty parts of a macro, when the PDK asks for a
+    /// global density of the gate layer that a macro must meet itself.
+    #[serde(default)]
+    pub poly_fill: Option<PolyFill>,
+}
+
+/// Dummy shapes of the gate layer in the parts of a macro no cell covers: rows of
+/// rectangles of one height, as wide as the space allows up to `max_width`, `space` apart,
+/// and `keepout` away from every cell (its whole extent) and from the outline. In database
+/// units.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolyFill {
+    /// Layer of the fill shapes (the filler purpose of the gate layer).
+    pub layer: GdsLayer,
+    /// Height of every shape.
+    pub height: Dbu,
+    /// Widest shape.
+    pub max_width: Dbu,
+    /// Narrowest shape.
+    pub min_width: Dbu,
+    /// Space between shapes, in both directions.
+    pub space: Dbu,
+    /// Distance from every cell and from the outline.
+    pub keepout: Dbu,
+}
+
+/// The front-end layout rules a drawn transistor obeys, in database units (areas in square
+/// database units), and the device models it stands for. N+ diffusion is the active layer
+/// outside the p+ implant; a p-channel device lies in the implant and in an n-well.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceRules {
+    /// Active (diffusion) layer.
+    pub activ: String,
+    /// Gate polysilicon layer.
+    pub poly: String,
+    /// Contact layer.
+    pub cont: String,
+    /// P+ implant layer.
+    pub psd: String,
+    /// N-well layer.
+    pub nwell: String,
+    /// Model of an n-channel device in netlists.
+    pub nmos_model: String,
+    /// Model of a p-channel device in netlists.
+    pub pmos_model: String,
+    /// Smallest active width.
+    pub activ_width: Dbu,
+    /// Smallest active space.
+    pub activ_space: Dbu,
+    /// Smallest active area.
+    pub activ_min_area: i64,
+    /// Smallest drain or source extension of active beyond a gate.
+    pub sd_extension: Dbu,
+    /// Smallest gate length (polysilicon width).
+    pub gate_length: Dbu,
+    /// Smallest polysilicon space.
+    pub poly_space: Dbu,
+    /// Smallest extension of a gate beyond active (end cap).
+    pub end_cap: Dbu,
+    /// Smallest space from polysilicon to active.
+    pub poly_to_activ: Dbu,
+    /// Smallest polysilicon area.
+    pub poly_min_area: i64,
+    /// Contact size (contacts are squares of exactly this size).
+    pub cont_size: Dbu,
+    /// Smallest contact space.
+    pub cont_space: Dbu,
+    /// Smallest enclosure of a contact by active.
+    pub activ_enclosure: Dbu,
+    /// Smallest enclosure of a contact by polysilicon.
+    pub poly_enclosure: Dbu,
+    /// Smallest space from a contact on polysilicon to active.
+    pub cont_on_poly_to_activ: Dbu,
+    /// Smallest space from a contact on active to polysilicon.
+    pub cont_on_activ_to_poly: Dbu,
+    /// Enclosure of a contact by the first metal on two opposite sides (zero on the others).
+    pub metal1_end_enclosure: Dbu,
+    /// Smallest enclosure of p+ active by the implant.
+    pub psd_enclosure_activ: Dbu,
+    /// Smallest enclosure of a p-channel gate by the implant.
+    pub psd_enclosure_gate: Dbu,
+    /// Smallest space from the implant to n+ active.
+    pub psd_to_nactiv: Dbu,
+    /// Smallest space from the implant to an n-channel gate.
+    pub psd_to_ngate: Dbu,
+    /// Smallest implant width.
+    pub psd_width: Dbu,
+    /// Smallest implant area.
+    pub psd_min_area: i64,
+    /// Smallest enclosure of a substrate tie (p+ active outside an n-well) by the implant.
+    pub psd_enclosure_tie: Dbu,
+    /// Smallest space from the implant to n+ active in an n-well (a well tie).
+    pub psd_to_ntie: Dbu,
+    /// Smallest enclosure of p+ active by an n-well.
+    pub nwell_enclosure_pactiv: Dbu,
+    /// Smallest enclosure of n+ active (a well tie) by an n-well.
+    pub nwell_enclosure_tie: Dbu,
+    /// Smallest space from an n-well to n+ active.
+    pub nwell_to_nactiv: Dbu,
+    /// Smallest space from an n-well to a substrate tie (p+ active).
+    pub nwell_to_ptie: Dbu,
+    /// Smallest n-well width.
+    pub nwell_width: Dbu,
+    /// The frame of a drawn cell that stands in a row of the standard cells, when known.
+    #[serde(default)]
+    pub frame: Option<CellFrame>,
+}
+
+/// The frame of a drawn cell in a standard-cell row, as the library's own cells draw it:
+/// supply rails on the first metal along the bottom (ground) and top (supply) edges, a
+/// substrate tie under the ground rail and a well tie under the supply rail (both straddle
+/// the edge and abut the neighbours'), the n-well and the p+ implant of the upper half, and
+/// the bands left for n- and p-channel devices. Coordinates are relative to the cell's
+/// lower-left corner; an `x` overhang extends beyond both side edges.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CellFrame {
+    /// Half height of each rail (rails are centred on the bottom and top edges).
+    pub rail_half: Dbu,
+    /// Half height of each tie's active.
+    pub tie_activ_half: Dbu,
+    /// x of the first tie contact and the pitch of the others.
+    pub tie_contacts: [Dbu; 2],
+    /// The implant around the substrate tie: x overhang and half height.
+    pub substrate_implant: [Dbu; 2],
+    /// The n-well: x overhang, bottom and top.
+    pub nwell: [Dbu; 3],
+    /// The p+ implant of the upper half: x overhang, bottom and top.
+    pub p_implant: [Dbu; 3],
+    /// Lowest and highest y of n-channel active.
+    pub n_band: [Dbu; 2],
+    /// Lowest and highest y of p-channel active.
+    pub p_band: [Dbu; 2],
 }
 
 /// One bitline of a kit block.
@@ -343,6 +591,9 @@ pub struct KitBitline {
     pub column: u32,
     /// Centre of the line, from the block origin.
     pub x: Dbu,
+    /// Port of the cell the line belongs to (0 for the only port of a one-port cell).
+    #[serde(default)]
+    pub port: u32,
 }
 
 /// One supply strap of the kit's power block.
@@ -383,12 +634,27 @@ pub struct BitcellKit {
     pub block_box: [Dbu; 4],
     /// Width of the edge cell beyond the first and the last block.
     pub edge_width: Dbu,
+    /// Ports of a cell: 1, or 2 for a dual-port cell.
+    #[serde(default = "one_port")]
+    pub ports: u32,
+    /// Offset of the word line of each port from the centre of its row, in a row that is
+    /// not mirrored; a mirrored (odd) row has the negative. Empty: one word line through
+    /// the row centre.
+    #[serde(default)]
+    pub wordline_offsets: Vec<Dbu>,
+    /// Whether the cells of odd columns are mirrored left to right.
+    #[serde(default = "yes")]
+    pub mirror_columns: bool,
     /// Routing layer of the bitlines.
     pub bitline_layer: String,
     /// The bitlines of a block.
     pub bitlines: Vec<KitBitline>,
     /// y at which the bitline metal of a block ends at the bottom.
     pub bitline_end: Dbu,
+    /// y at which the bitline metal of a block ends at the top; needed where a second port
+    /// is reached from above the array.
+    #[serde(default)]
+    pub bitline_top: Option<Dbu>,
     /// Routing layer of the word lines.
     pub wordline_layer: String,
     /// x at which the word-line metal ends in the left edge cell.
@@ -401,6 +667,11 @@ pub struct BitcellKit {
     pub strap_span: [Dbu; 2],
     /// Capacitance one cell adds to a word line, in farads (for sizing the drivers).
     pub wordline_load_f: f64,
+    /// Capacitance one cell adds to a bitline, in farads (for sizing the drivers).
+    pub bitline_load_f: f64,
+    /// Capacitance of a bitline outside the array, in farads: its way to the periphery and
+    /// the gates and drivers on it.
+    pub bitline_base_f: f64,
     /// Subcircuit of one bitcell for LVS. Pins: `BLC_BOT BLC_TOP BLT_BOT BLT_TOP LWL RWL
     /// VDD VSS`; the cell of an odd row swaps bottom and top, the cell of an odd column
     /// swaps left and right.
@@ -411,6 +682,23 @@ pub struct BitcellKit {
     pub cell_subckt: String,
     /// Name of the subcircuit in `edge_netlist`.
     pub edge_subckt: String,
+}
+
+fn one_port() -> u32 {
+    1
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// The lines of one port of an array.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PortLines {
+    /// Centre of the true and of the complement bitline of each column.
+    pub bitlines: Vec<[Dbu; 2]>,
+    /// Centre of the word line of each row.
+    pub wordlines: Vec<Dbu>,
 }
 
 /// A supply strap of an array.
@@ -435,18 +723,93 @@ pub struct ArrayGeometry {
     pub blocks: [u32; 2],
     /// Outline, edge cells included.
     pub outline: Rect,
-    /// Centre of the true and of the complement bitline of each column.
+    /// Centre of the true and of the complement bitline of each column, first port.
     pub bitlines: Vec<[Dbu; 2]>,
     /// y at which the bitline metal ends at the bottom.
     pub bitline_end: Dbu,
-    /// Centre of the word line of each row.
+    /// Centre of the word line of each row, first port.
     pub wordlines: Vec<Dbu>,
+    /// Bitlines and word lines of every port; the first entry repeats `bitlines` and
+    /// `wordlines`.
+    pub ports: Vec<PortLines>,
     /// x at which the word-line metal ends on the left.
     pub wordline_end: Dbu,
     /// Supply straps, left to right.
     pub straps: Vec<ArrayStrap>,
     /// y range the straps cover.
     pub strap_span: [Dbu; 2],
+    /// y at which the bitline metal ends at the top, where the kit states it.
+    pub bitline_top: Option<Dbu>,
+    /// x at which the word-line metal ends on the right (the edge cell there is the left
+    /// one mirrored).
+    pub wordline_right: Dbu,
+    /// Whether this is the array turned by 180 degrees around its origin: see
+    /// [`ArrayGeometry::for_port`].
+    pub turned: bool,
+}
+
+impl ArrayGeometry {
+    /// The array as one of its ports sees it: `bitlines` and `wordlines` are those of the
+    /// port, the bitlines end at the bottom and the word lines at the left.
+    ///
+    /// The first port takes the array as it stands. The second takes it turned by 180
+    /// degrees around the origin, so that its periphery can be built below and left of the
+    /// array like that of the first and turned back with it: a point `p` of the array is
+    /// at `-p` in the turned frame, the first row and the first column are the last there.
+    pub fn for_port(&self, port: usize) -> Result<ArrayGeometry, TechError> {
+        let bad = |message: String| TechError::Invalid(format!("bitcell array: {message}"));
+        if self.turned {
+            return Err(bad("the geometry is turned already".into()));
+        }
+        let lines = self.ports.get(port).ok_or_else(|| {
+            bad(format!(
+                "no port {port} in cells of {} ports",
+                self.ports.len()
+            ))
+        })?;
+        let mut g = self.clone();
+        match port {
+            0 => {
+                g.bitlines = lines.bitlines.clone();
+                g.wordlines = lines.wordlines.clone();
+            }
+            1 => {
+                let top = self.bitline_top.ok_or_else(|| {
+                    bad("the kit does not say where its bitlines end at the top".into())
+                })?;
+                g.turned = true;
+                g.outline = Rect::new(
+                    -self.outline.x1,
+                    -self.outline.y1,
+                    -self.outline.x0,
+                    -self.outline.y0,
+                );
+                g.bitlines = lines.bitlines.iter().map(|b| [-b[0], -b[1]]).collect();
+                g.wordlines = lines.wordlines.iter().map(|y| -y).collect();
+                g.bitline_end = -top;
+                g.bitline_top = Some(-self.bitline_end);
+                g.wordline_end = -self.wordline_right;
+                g.wordline_right = -self.wordline_end;
+                g.straps = self
+                    .straps
+                    .iter()
+                    .rev()
+                    .map(|s| ArrayStrap {
+                        ground: s.ground,
+                        x0: -s.x1,
+                        x1: -s.x0,
+                    })
+                    .collect();
+                g.strap_span = [-self.strap_span[1], -self.strap_span[0]];
+            }
+            other => return Err(bad(format!("port {other}: a cell has at most two"))),
+        }
+        g.ports = vec![PortLines {
+            bitlines: g.bitlines.clone(),
+            wordlines: g.wordlines.clone(),
+        }];
+        Ok(g)
+    }
 }
 
 impl BitcellKit {
@@ -479,40 +842,75 @@ impl BitcellKit {
             px * blocks[0] as Dbu + self.edge_width,
             py * (blocks[1] as Dbu - 1) + self.block_box[3],
         );
-        let mut bitlines = vec![[0; 2]; columns as usize];
-        let mut seen = vec![[false; 2]; self.block_columns as usize];
-        for line in &self.bitlines {
-            let side = match line.side.as_str() {
-                "true" => 0,
-                "complement" => 1,
-                other => {
+        if self.ports == 0 || self.ports > 2 {
+            return Err(bad(format!("{} ports per cell", self.ports)));
+        }
+        let offsets: Vec<Dbu> = if self.wordline_offsets.is_empty() {
+            vec![0]
+        } else {
+            self.wordline_offsets.clone()
+        };
+        if offsets.len() != self.ports as usize {
+            return Err(bad(format!(
+                "{} word-line offsets for {} ports",
+                offsets.len(),
+                self.ports
+            )));
+        }
+        let mut ports: Vec<PortLines> = Vec::with_capacity(self.ports as usize);
+        for port in 0..self.ports {
+            let mut bitlines = vec![[0; 2]; columns as usize];
+            let mut seen = vec![[false; 2]; self.block_columns as usize];
+            for line in self.bitlines.iter().filter(|l| l.port == port) {
+                let side = match line.side.as_str() {
+                    "true" => 0,
+                    "complement" => 1,
+                    other => {
+                        return Err(bad(format!(
+                            "bitline side `{other}`: expected true or complement"
+                        )));
+                    }
+                };
+                if line.column >= self.block_columns {
                     return Err(bad(format!(
-                        "bitline side `{other}`: expected true or complement"
+                        "bitline of column {} in a block of {} columns",
+                        line.column, self.block_columns
                     )));
                 }
-            };
-            if line.column >= self.block_columns {
+                seen[line.column as usize][side] = true;
+                for b in 0..blocks[0] {
+                    bitlines[(b * self.block_columns + line.column) as usize][side] =
+                        px * b as Dbu + line.x;
+                }
+            }
+            if seen.iter().any(|s| !s[0] || !s[1]) {
                 return Err(bad(format!(
-                    "bitline of column {} in a block of {} columns",
-                    line.column, self.block_columns
+                    "every column of a block needs a true and a complement bitline of port {port}"
                 )));
             }
-            seen[line.column as usize][side] = true;
-            for b in 0..blocks[0] {
-                bitlines[(b * self.block_columns + line.column) as usize][side] =
-                    px * b as Dbu + line.x;
-            }
+            let offset = offsets[port as usize];
+            let wordlines = (0..rows)
+                .map(|r| {
+                    let inside = r % self.block_rows;
+                    // A mirrored row has its lines on the other side of its centre.
+                    let sign = if inside % 2 == 1 { -1 } else { 1 };
+                    py * (r / self.block_rows) as Dbu
+                        + self.row_pitch * inside as Dbu
+                        + sign * offset
+                })
+                .collect();
+            ports.push(PortLines {
+                bitlines,
+                wordlines,
+            });
         }
-        if seen.iter().any(|s| !s[0] || !s[1]) {
-            return Err(bad(
-                "every column of a block needs a true and a complement bitline".into(),
-            ));
+        if let Some(stray) = self.bitlines.iter().find(|l| l.port >= self.ports) {
+            return Err(bad(format!(
+                "a bitline of port {} in a kit of {} ports",
+                stray.port, self.ports
+            )));
         }
-        let wordlines = (0..rows)
-            .map(|r| {
-                py * (r / self.block_rows) as Dbu + self.row_pitch * (r % self.block_rows) as Dbu
-            })
-            .collect();
+        let (bitlines, wordlines) = (ports[0].bitlines.clone(), ports[0].wordlines.clone());
         let mut straps = Vec::new();
         for k in 0..blocks[0] / self.power_blocks {
             let x = px * (k * self.power_blocks) as Dbu;
@@ -542,12 +940,16 @@ impl BitcellKit {
             bitlines,
             bitline_end: self.bitline_end,
             wordlines,
+            ports,
             wordline_end: self.wordline_end,
             straps,
             strap_span: [
                 self.strap_span[0],
                 py * (blocks[1] as Dbu - 1) + self.strap_span[1],
             ],
+            bitline_top: self.bitline_top.map(|y| py * (blocks[1] as Dbu - 1) + y),
+            wordline_right: px * blocks[0] as Dbu - self.wordline_end,
+            turned: false,
         })
     }
 }
@@ -565,6 +967,9 @@ pub struct PdkBinding {
     pub files: BTreeMap<String, Option<String>>,
     /// Files whose hash differs from the description or that are missing.
     pub mismatches: Vec<String>,
+    /// SHA-256 of each host-built file as installed; `None` when the file is missing.
+    #[serde(default)]
+    pub built: BTreeMap<String, Option<String>>,
 }
 
 impl PdkBinding {
@@ -626,6 +1031,8 @@ impl Tech {
     pub fn builtin(name: &str) -> Option<&'static str> {
         match name {
             "ihp-sg13g2" => Some(include_str!("../../../tech/ihp-sg13g2.toml")),
+            // A draft: see the head of the file for what has been checked with it.
+            "gf180mcu-7t5v0" => Some(include_str!("../../../tech/gf180mcu-7t5v0.toml")),
             _ => None,
         }
     }
@@ -680,12 +1087,19 @@ impl Tech {
             }
             files.insert(relative.clone(), actual);
         }
+        let built = self
+            .pdk
+            .built
+            .iter()
+            .map(|relative| (relative.clone(), sha256_file(&root.join(relative)).ok()))
+            .collect();
         PdkBinding {
             root: root.to_path_buf(),
             pinned_revision: self.pdk.revision.clone(),
             installed_revision: git_head(root),
             files,
             mismatches,
+            built,
         }
     }
 
@@ -769,6 +1183,39 @@ mod tests {
     }
 
     #[test]
+    fn the_gf180mcu_draft_loads() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tech/gf180mcu-7t5v0.toml");
+        let tech = Tech::load(&path).unwrap();
+        // The grid is the placement site, and the layers above the pin layer run
+        // vertical, horizontal, vertical: what the router asks for.
+        assert_eq!(tech.grid.pitch_x, tech.stdcells.site_width);
+        assert_eq!(tech.stdcells.row_height % tech.grid.pitch_y, 0);
+        let dirs: Vec<Dir> = tech.routing.iter().map(|l| l.dir).collect();
+        assert_eq!(
+            dirs[..4],
+            [
+                Dir::Horizontal,
+                Dir::Vertical,
+                Dir::Horizontal,
+                Dir::Vertical
+            ]
+        );
+        // Well pins belong to the supplies; the clock gate has an input to tie off; rows
+        // need tap cells.
+        assert_eq!(tech.stdcells.supply_of("VNW"), Some("VDD"));
+        assert_eq!(tech.stdcells.supply_of("VPW"), Some("VSS"));
+        assert_eq!(tech.stdcells.supply_of("VSS"), Some("VSS"));
+        assert_eq!(tech.stdcells.supply_of("I"), None);
+        assert_eq!(tech.role("icg").unwrap().tied["TE"], "low");
+        assert_eq!(tech.stdcells.tap.as_ref().unwrap().sites, 2);
+        assert!(tech.bitcell_kit.is_none());
+        // The description of SG13G2 has none of these.
+        let ihp = Tech::load(&description()).unwrap();
+        assert!(ihp.stdcells.tied.is_empty() && ihp.stdcells.tap.is_none());
+        assert_eq!(ihp.stdcells.supply_of("VDD"), Some("VDD"));
+    }
+
+    #[test]
     fn sg13g2_description_loads() {
         let tech = Tech::load(&description()).unwrap();
         assert_eq!(tech.name, "ihp-sg13g2");
@@ -785,6 +1232,16 @@ mod tests {
         let binding = tech.bind(Path::new("/nonexistent-pdk-root"));
         assert!(!binding.matches());
         assert_eq!(binding.mismatches.len(), tech.pdk.files.len());
+        // Host-built files are recorded, never compared.
+        assert_eq!(binding.built.len(), tech.pdk.built.len());
+        assert!(!tech.pdk.built.is_empty());
+        assert!(binding.built.values().all(Option::is_none));
+        assert!(
+            tech.pdk
+                .built
+                .iter()
+                .all(|b| !tech.pdk.files.contains_key(b))
+        );
     }
 
     #[test]
@@ -831,6 +1288,102 @@ mod tests {
         assert!(kit.geometry(16, 2).is_err());
     }
 
+    #[test]
+    fn the_second_port_sees_the_array_turned() {
+        let tech = Tech::load(&description()).unwrap();
+        let kit = tech.bitcell_kit_2p.as_ref().unwrap();
+        let g = kit.geometry(32, 4).unwrap();
+        let a = g.for_port(0).unwrap();
+        assert!(!a.turned);
+        assert_eq!((&a.bitlines, &a.wordlines), (&g.bitlines, &g.wordlines));
+        assert_eq!(a.ports.len(), 1);
+        let b = g.for_port(1).unwrap();
+        assert!(b.turned);
+        // Every point is at its negative: the outline, the lines of port B, the straps.
+        assert_eq!(
+            b.outline,
+            Rect::new(-(2 * 8840 + 1725), -(20700 + 19970), 1725, 1515)
+        );
+        assert_eq!(b.bitlines[0], [-490, -3275]);
+        assert_eq!(b.bitlines[3], [-(8840 + 4910), -(8840 + 7695)]);
+        assert_eq!(b.wordlines[0], 410);
+        assert_eq!(b.wordlines[17], -(20700 + 1640));
+        // The ends that were at the top and on the right are at the bottom and on the left.
+        assert_eq!(b.bitline_end, -(20700 + 19940));
+        assert_eq!(b.wordline_end, -(2 * 8840 + 1725));
+        assert_eq!(b.strap_span, [-(20700 + 19970), 1490]);
+        assert_eq!(
+            b.straps.first().copied(),
+            Some(ArrayStrap {
+                ground: false,
+                x0: -13260,
+                x1: -8840
+            })
+        );
+        assert!(b.straps.windows(2).all(|w| w[0].x0 < w[1].x0));
+        assert!(
+            b.for_port(0).is_err(),
+            "a turned geometry is not turned again"
+        );
+        // The one-port kit does not state the upper end of its bitlines.
+        let one = tech.bitcell_kit.as_ref().unwrap().geometry(16, 4).unwrap();
+        assert!(one.for_port(0).is_ok());
+        assert!(one.for_port(1).is_err());
+    }
+
+    #[test]
+    fn the_two_port_kit_has_lines_for_both_ports() {
+        let tech = Tech::load(&description()).unwrap();
+        let kit = tech.bitcell_kit_2p.as_ref().unwrap();
+        // 32 rows, 4 columns: two row blocks, two column blocks, one power cell.
+        let g = kit.geometry(32, 4).unwrap();
+        assert_eq!(g.blocks, [2, 2]);
+        assert_eq!(
+            g.outline,
+            Rect::new(-1725, -1515, 2 * 8840 + 1725, 20700 + 19970)
+        );
+        let (a, b) = (&g.ports[0], &g.ports[1]);
+        assert_eq!(g.ports.len(), 2);
+        assert_eq!((&g.bitlines, &g.wordlines), (&a.bitlines, &a.wordlines));
+        // Port A inside, port B outside, the same in every column: columns are not mirrored.
+        assert_eq!(a.bitlines[0], [1145, 3930]);
+        assert_eq!(b.bitlines[0], [490, 3275]);
+        assert_eq!(a.bitlines[1], [5565, 8350]);
+        assert_eq!(b.bitlines[3], [8840 + 4910, 8840 + 7695]);
+        // Word lines 0.41 above (A) and below (B) the centre of an even row, the other
+        // way round in an odd one; the second block starts 20.7 higher.
+        assert_eq!((a.wordlines[0], b.wordlines[0]), (410, -410));
+        assert_eq!((a.wordlines[1], b.wordlines[1]), (820, 1640));
+        assert_eq!((a.wordlines[2], b.wordlines[2]), (2870, 2050));
+        assert_eq!(
+            (a.wordlines[16], b.wordlines[17]),
+            (20700 + 410, 20700 + 1640)
+        );
+        assert_eq!(
+            g.straps,
+            vec![
+                ArrayStrap {
+                    ground: true,
+                    x0: 0,
+                    x1: 4420
+                },
+                ArrayStrap {
+                    ground: false,
+                    x0: 8840,
+                    x1: 13260
+                }
+            ]
+        );
+        // The one-port kit has one port.
+        let one = tech.bitcell_kit.as_ref().unwrap().geometry(16, 4).unwrap();
+        assert_eq!(one.ports.len(), 1);
+        assert_eq!(one.ports[0].wordlines, one.wordlines);
+        // A kit that names a port it does not have is refused.
+        let mut wrong = kit.clone();
+        wrong.ports = 1;
+        assert!(wrong.geometry(32, 4).is_err());
+    }
+
     /// Runs only where the PDK is installed: `RUSTSRAM_PDK_ROOT=... cargo test -- --ignored`.
     #[test]
     #[ignore = "needs the installed PDK"]
@@ -839,9 +1392,15 @@ mod tests {
         let tech = Tech::load(&description()).unwrap();
         let binding = tech.bind(Path::new(&root));
         assert!(binding.matches(), "{:?}", binding.mismatches);
-        assert_eq!(
-            binding.installed_revision.as_deref(),
-            Some(tech.pdk.revision.as_str())
+        assert!(
+            binding.built.values().all(Option::is_some),
+            "{:?}",
+            binding.built
         );
+        // An installation without its git directory has no revision to read; the file
+        // hashes are what binds it.
+        if let Some(installed) = binding.installed_revision.as_deref() {
+            assert_eq!(installed, tech.pdk.revision.as_str());
+        }
     }
 }

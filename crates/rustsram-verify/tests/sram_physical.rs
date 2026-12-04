@@ -2,7 +2,9 @@
 //! Placed and routed SRAMs through the PDK's DRC and LVS decks, with controls.
 //! Needs the installed PDK and KLayout:
 //! `RUSTSRAM_PDK_ROOT=... cargo test -p rustsram-verify --test sram_physical -- --ignored`.
-//! `RUSTSRAM_PHYSICAL_SPECS` selects specifications by name (comma separated).
+//! `RUSTSRAM_PHYSICAL_SPECS` selects specifications by name (comma separated);
+//! `RUSTSRAM_PHYSICAL_SET=scoreboard` takes them from `specs/scoreboard/` (the counterparts
+//! of the PDK's prebuilt macros) instead of the reference shapes in `specs/`.
 
 use std::path::{Path, PathBuf};
 
@@ -13,16 +15,24 @@ use rustsram_spec::{CheckStatus, MemorySpec};
 use rustsram_tech::Tech;
 use rustsram_verify::gates;
 
-/// Every specification in `specs/` whose name starts with `sram_`, in name order.
+/// Every SRAM specification of the chosen set, in name order: the files of `specs/` whose
+/// name starts with `sram` (one port: `sram_`; two: `sram2p_`, `sram1r1w_`), or every file
+/// of `specs/<set>/`.
 fn reference_set() -> Vec<MemorySpec> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../specs");
+    let specs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../specs");
+    let set = std::env::var("RUSTSRAM_PHYSICAL_SET").ok();
+    let dir = match &set {
+        Some(name) => specs.join(name),
+        None => specs,
+    };
     let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
         .unwrap()
         .map(|e| e.unwrap().path())
         .filter(|p| {
             p.extension().is_some_and(|e| e == "toml")
-                && p.file_name()
-                    .is_some_and(|n| n.to_string_lossy().starts_with("sram_"))
+                && (set.is_some()
+                    || p.file_name()
+                        .is_some_and(|n| n.to_string_lossy().starts_with("sram")))
         })
         .collect();
     files.sort();
@@ -40,7 +50,10 @@ fn srams_pass_the_pdk_decks_and_controls_fail() {
         Tech::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tech/ihp-sg13g2.toml"))
             .unwrap();
     let cells = LeafLibrary::load_stdcells(&tech, &root).unwrap();
-    let kit = KitLibrary::load(&tech, &root).unwrap();
+    let kits = [
+        KitLibrary::load(&tech, &root).unwrap(),
+        KitLibrary::load_for(&tech, &root, 2).unwrap(),
+    ];
     let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sram_physical");
     let all = reference_set();
     let wanted = std::env::var("RUSTSRAM_PHYSICAL_SPECS").ok();
@@ -51,8 +64,13 @@ fn srams_pass_the_pdk_decks_and_controls_fail() {
             .as_ref()
             .is_none_or(|w| w.split(',').any(|n| n == s.name))
     }) {
-        let built = sram::build(spec, &tech, SramOptions::default()).unwrap();
-        let m = implement_sram(built, &tech, &cells, &kit, &PhysicalOptions::default())
+        let options = SramOptions {
+            drawn: std::env::var("RUSTSRAM_DRAWN").ok().map(|v| v == "1"),
+            ..SramOptions::default()
+        };
+        let built = sram::build(spec, &tech, options).unwrap();
+        let kit = &kits[built.ports as usize - 1];
+        let m = implement_sram(built, &tech, &cells, kit, &PhysicalOptions::default())
             .unwrap_or_else(|e| panic!("{}: {e}", spec.name));
         let dir = base.join(&spec.name);
         std::fs::create_dir_all(&dir).unwrap();
@@ -87,11 +105,12 @@ fn srams_pass_the_pdk_decks_and_controls_fail() {
         );
         for (name, r) in &records {
             println!(
-                "  {name}: {:?}; {}; control rejected: {:?} ({})",
+                "  {name}: {:?}; {}; control rejected: {:?} ({}); {:.0} s",
                 r.status,
                 r.summary,
                 r.control_rejected,
-                r.scope.get("control").map(String::as_str).unwrap_or("-")
+                r.scope.get("control").map(String::as_str).unwrap_or("-"),
+                r.values.get("wall_s").copied().unwrap_or(f64::NAN)
             );
             if r.status != CheckStatus::Passed || r.control_rejected != Some(true) {
                 failures.push(format!("{} {name}", spec.name));

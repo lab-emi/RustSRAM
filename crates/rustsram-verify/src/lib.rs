@@ -9,7 +9,9 @@
 //! * [`controls`]: layouts with one injected defect.
 //! * [`gates`]: the physical acceptance gates as manifest records.
 //! * [`extract`]: transistor-level netlists with parasitics from the layout.
+//! * [`probe`]: the layout with a name on every routed net, for extraction.
 //! * [`raw`]: waveforms of a circuit simulation.
+//! * [`reduce`]: critical-path netlists of large macros.
 //! * [`circuit`]: post-layout circuit simulation against the behavioural model.
 //! * [`area`]: the area of a macro against the same memory synthesised from RTL.
 
@@ -20,5 +22,7 @@ pub mod deck;
 pub mod extract;
 pub mod gates;
 pub mod logic;
+pub mod probe;
 pub mod raw;
+pub mod reduce;
 pub mod tools;

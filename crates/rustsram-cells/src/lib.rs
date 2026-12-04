@@ -7,9 +7,12 @@
 //! * [`LeafLibrary`]: the cells of one PDK library with layout, abstract and the drawn
 //!   metal the router has to respect.
 
+pub mod draw;
+pub mod drawn;
 pub mod gds;
 pub mod layout;
 pub mod lef;
+pub mod periphery;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -90,7 +93,12 @@ pub struct LeafLibrary {
     /// Units of the layout stream.
     pub units: gds::Units,
     cells: BTreeMap<String, LeafCell>,
+    /// The drawn periphery cells added to the library's own ([`periphery`]).
+    drawn: Vec<periphery::PeripheryCell>,
 }
+
+/// Replica cells drawn with the periphery: `rs_rep<k>` for each of these `k`.
+pub const REPLICA_SIZES: [usize; 4] = [4, 6, 8, 12];
 
 /// GDS streams above this size are refused; the SG13G2 cell library is 5 MiB.
 const GDS_BUDGET: u64 = 256 * 1024 * 1024;
@@ -170,11 +178,104 @@ impl LeafLibrary {
                 },
             );
         }
-        Ok(Self {
+        let mut lib = Self {
             layout,
             units,
             cells,
-        })
+            drawn: Vec::new(),
+        };
+        // The drawn periphery stands in the same rows, when the technology describes its
+        // frame.
+        if tech.devices.as_ref().is_some_and(|d| d.frame.is_some()) {
+            let p = draw::Painter::new(tech).map_err(|e| CellError::Cell {
+                cell: String::new(),
+                message: e.to_string(),
+            })?;
+            let mut made = vec![
+                periphery::rs_pm(&p, tech),
+                periphery::rs_rm(&p, tech),
+                periphery::rs_sa(&p, tech),
+            ];
+            for k in REPLICA_SIZES {
+                made.push(periphery::rs_rep(&p, tech, k));
+            }
+            for c in made {
+                let c = c.map_err(|e| CellError::Cell {
+                    cell: String::new(),
+                    message: e.to_string(),
+                })?;
+                lib.add_drawn(tech, c)?;
+            }
+        }
+        Ok(lib)
+    }
+
+    /// Adds a drawn cell: its layout, its abstract and the drawn metal by pin.
+    pub fn add_drawn(&mut self, tech: &Tech, c: periphery::PeripheryCell) -> Result<(), CellError> {
+        let name = c.cell.name.clone();
+        if self.cells.contains_key(&name) {
+            return Err(CellError::Cell {
+                cell: name,
+                message: "a drawn cell has the name of a library cell".into(),
+            });
+        }
+        let id = self.layout.add(c.cell.clone());
+        let mut metal = BTreeMap::new();
+        for layer in &tech.routing {
+            let rects = self
+                .layout
+                .flat_rects(id, tech.drawing(&layer.name), METAL_RECTS_PER_CELL)
+                .map_err(|message| CellError::Cell {
+                    cell: name.clone(),
+                    message,
+                })?;
+            if rects.is_empty() {
+                continue;
+            }
+            metal.insert(layer.name.clone(), assign_pins(&rects, &c.lef, &layer.name));
+        }
+        self.cells.insert(
+            name.clone(),
+            LeafCell {
+                name,
+                width: c.lef.width,
+                height: c.lef.height,
+                lef: c.lef.clone(),
+                metal,
+            },
+        );
+        self.drawn.push(c);
+        Ok(())
+    }
+
+    /// The subcircuits of the drawn cells in CDL form, to append to the library's CDL.
+    pub fn drawn_netlists(&self) -> String {
+        self.drawn.iter().map(|c| c.netlist.as_str()).collect()
+    }
+
+    /// The subcircuits of the drawn cells for a simulator (transistors as instances), to
+    /// append to the library's SPICE netlist.
+    pub fn drawn_spice(&self) -> String {
+        self.drawn.iter().map(|c| c.spice()).collect()
+    }
+
+    /// The drawn cells.
+    pub fn drawn_cells(&self) -> &[periphery::PeripheryCell] {
+        &self.drawn
+    }
+
+    /// The logic models of the drawn cells, for gate-level simulation.
+    pub fn drawn_verilog(&self) -> String {
+        let mut s = String::from("`timescale 1ps/1ps\n");
+        for c in &self.drawn {
+            s.push_str(&c.verilog);
+        }
+        s
+    }
+
+    /// Whether a cell is one of the drawn ones.
+    pub fn is_drawn(&self, name: &str) -> bool {
+        self.drawn.iter().any(|c| c.cell.name == name)
     }
 
     /// The named cell.
@@ -196,15 +297,35 @@ impl LeafLibrary {
 pub struct KitLibrary {
     /// Layouts of the kit cells and everything else in the kit's stream.
     pub layout: Library,
+    /// Ports per cell of the kit: 1 or 2.
+    pub ports: u32,
+}
+
+/// The kit of a technology whose cells have `ports` ports.
+fn kit_of(tech: &Tech, ports: u32) -> Result<&rustsram_tech::BitcellKit, CellError> {
+    match ports {
+        1 => tech.bitcell_kit.as_ref(),
+        2 => tech.bitcell_kit_2p.as_ref(),
+        _ => None,
+    }
+    .ok_or_else(|| CellError::Cell {
+        cell: String::new(),
+        message: format!(
+            "{} describes no bitcell kit with {ports} port(s) per cell",
+            tech.name
+        ),
+    })
 }
 
 impl KitLibrary {
-    /// Loads the kit a technology describes from the PDK installed at `pdk_root`.
+    /// Loads the one-port kit a technology describes from the PDK installed at `pdk_root`.
     pub fn load(tech: &Tech, pdk_root: &Path) -> Result<Self, CellError> {
-        let kit = tech.bitcell_kit.as_ref().ok_or_else(|| CellError::Cell {
-            cell: String::new(),
-            message: format!("{} describes no bitcell kit", tech.name),
-        })?;
+        Self::load_for(tech, pdk_root, 1)
+    }
+
+    /// Loads the kit whose cells have `ports` ports.
+    pub fn load_for(tech: &Tech, pdk_root: &Path, ports: u32) -> Result<Self, CellError> {
+        let kit = kit_of(tech, ports)?;
         let path = pdk_root.join(&kit.gds);
         let (layout, units) =
             gds::read_file(&path, GDS_BUDGET).map_err(|source| CellError::Gds {
@@ -229,7 +350,7 @@ impl KitLibrary {
                 });
             }
         }
-        Ok(Self { layout })
+        Ok(Self { layout, ports })
     }
 
     /// Adds the array cell `name` of the given geometry to `target`, with the kit cells it
@@ -244,10 +365,14 @@ impl KitLibrary {
         name: &str,
         geometry: &ArrayGeometry,
     ) -> Result<CellId, CellError> {
-        let kit = tech.bitcell_kit.as_ref().ok_or_else(|| CellError::Cell {
-            cell: name.to_string(),
-            message: "no bitcell kit".into(),
-        })?;
+        let kit = kit_of(tech, self.ports)?;
+        if geometry.turned {
+            return Err(CellError::Cell {
+                cell: name.to_string(),
+                message: "an array is drawn from the geometry as it stands, not from a turned one"
+                    .into(),
+            });
+        }
         if target.id(name).is_some() {
             return Err(CellError::Cell {
                 cell: name.to_string(),

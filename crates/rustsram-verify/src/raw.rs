@@ -161,6 +161,19 @@ impl Waveforms {
         out
     }
 
+    /// The time after which variable `var` stays within `tolerance` of the value it has at
+    /// `to`, looking at `[from, to]`: the first sample after the last one that is further
+    /// away. `None` when it never leaves that band.
+    pub fn settles(&self, var: usize, from: f64, to: f64, tolerance: f64) -> Option<f64> {
+        let v = &self.data[var];
+        let last = self.at(var, to);
+        let (start, end) = (self.before(from), self.before(to));
+        (start..=end)
+            .rev()
+            .find(|&i| self.time[i] >= from && (v[i] - last).abs() > tolerance)
+            .map(|i| self.time.get(i + 1).copied().unwrap_or(to).min(to))
+    }
+
     /// Integral of variable `var` over `[from, to]` by the trapezoidal rule.
     pub fn integral(&self, var: usize, from: f64, to: f64) -> f64 {
         if to <= from {
@@ -222,6 +235,31 @@ mod tests {
         assert_eq!(w.crossings(v, 0.5, 2.0, 4.0), vec![]);
         assert!((w.integral(v, 0.0, 5.0) - 3.0).abs() < 1e-12);
         assert!((w.integral(v, 1.5, 2.5) - 0.875).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_pulse_settles_at_the_sample_after_its_last_deviation() {
+        // Idle at 1, a pulse to 0 between t = 2 and t = 4, idle again.
+        let w = Waveforms::parse(&raw(&[
+            (0.0, 1.0),
+            (2.0, 1.0),
+            (2.5, 0.0),
+            (4.0, 0.0),
+            (4.5, 0.95),
+            (5.0, 1.0),
+            (9.0, 1.0),
+        ]))
+        .unwrap();
+        let v = w.index("v(out)").unwrap();
+        // Within 0.1 of the final level from the sample at 4.5 on.
+        assert_eq!(w.settles(v, 1.0, 9.0, 0.1), Some(4.5));
+        // A tighter band is reached one sample later.
+        assert_eq!(w.settles(v, 1.0, 9.0, 0.01), Some(5.0));
+        // A window after the pulse sees nothing; so does a signal that never moves.
+        assert_eq!(w.settles(v, 5.0, 9.0, 0.1), None);
+        assert_eq!(w.settles(v, 0.0, 2.0, 0.1), None);
+        // A window that ends inside the pulse compares with the level there.
+        assert_eq!(w.settles(v, 0.0, 3.0, 0.1), Some(2.5));
     }
 
     #[test]

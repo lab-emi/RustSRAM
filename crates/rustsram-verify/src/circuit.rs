@@ -18,12 +18,13 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rustsram_gen::netlist::{Design, PortDir, PortKind};
-use rustsram_spec::{CheckRecord, CheckStatus, FileRecord, MemorySpec};
+use rustsram_spec::{CheckRecord, CheckStatus, FileRecord, MemorySpec, Product};
 use rustsram_tech::{Corner, Tech, sha256_file};
 use rustsram_views::verilog;
 
 use crate::extract::{self, PostLayout};
 use crate::raw::Waveforms;
+use crate::reduce::{self, Reduction};
 use crate::tools::{self, Limits, ToolError};
 
 /// Stimulus and expected response, one entry per clock cycle.
@@ -36,6 +37,9 @@ pub struct Vectors {
     /// Per cycle: the inputs applied before its rising clock edge, and the outputs of the
     /// model at its sampling point (`None`: the model does not define the bit).
     pub cycles: Vec<(Vec<bool>, Vec<Option<bool>>)>,
+    /// Clock ports held low for the whole run instead of being clocked: a port of a memory
+    /// with two that is to stay idle while the other is characterised.
+    pub held_clocks: Vec<String>,
 }
 
 fn io(source: std::io::Error) -> ToolError {
@@ -124,12 +128,13 @@ pub fn parse_vectors(text: &str, design: &Design) -> Result<Vectors, String> {
         inputs,
         outputs,
         cycles,
+        held_clocks: Vec::new(),
     })
 }
 
 /// Runs the behavioural model under the testbench stimulus and returns its vectors:
-/// one write to every word (or to each of `words`), then `cycles` random cycles (among
-/// `words`).
+/// one write to every word (or to each of `words`), for an SRAM one read of each of them,
+/// then `cycles` random cycles (among `words`).
 pub fn vectors(
     spec: &MemorySpec,
     design: &Design,
@@ -180,6 +185,63 @@ pub fn vectors(
     parse_vectors(&text, design).map_err(|e| other("vvp", e))
 }
 
+/// The vectors of a stimulus that is given cycle by cycle (see
+/// [`verilog::directed_vector_testbench`]): the behavioural model answers it.
+pub fn directed_vectors(
+    spec: &MemorySpec,
+    design: &Design,
+    dir: &Path,
+    rows: &[Vec<(String, String)>],
+) -> Result<Vectors, ToolError> {
+    fs::create_dir_all(dir).map_err(io)?;
+    let reference = format!("{}_model", spec.name);
+    fs::write(
+        dir.join("model.v"),
+        crate::logic::model(spec, design, &reference),
+    )
+    .map_err(io)?;
+    fs::write(
+        dir.join("vectors_tb.v"),
+        verilog::directed_vector_testbench(spec, design, &reference, rows),
+    )
+    .map_err(io)?;
+    let args: Vec<String> = [
+        "-g2005",
+        "-o",
+        "vectors.vvp",
+        "-s",
+        "tb",
+        "model.v",
+        "vectors_tb.v",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    tools::run(
+        "iverilog",
+        &args,
+        dir,
+        &dir.join("iverilog.log"),
+        Limits::SMALL,
+    )?;
+    let run = tools::run(
+        "vvp",
+        &["-n".into(), "vectors.vvp".into()],
+        dir,
+        &dir.join("vectors.txt"),
+        Limits::SMALL,
+    )?;
+    let text = fs::read_to_string(&run.log).map_err(io)?;
+    let vectors = parse_vectors(&text, design).map_err(|e| other("vvp", e))?;
+    if vectors.cycles.len() != rows.len() {
+        return Err(other(
+            "vvp",
+            format!("{} vectors for {} cycles", vectors.cycles.len(), rows.len()),
+        ));
+    }
+    Ok(vectors)
+}
+
 /// Words whose stored bits reach a compared output in `vectors`: the address a read port
 /// presents in a cycle in which the model defines all of that port's outputs. With a read
 /// register, only cycles that load the register count.
@@ -187,6 +249,37 @@ pub fn words_checked(spec: &MemorySpec, vectors: &Vectors) -> BTreeSet<u32> {
     let org = spec.organisation();
     let input = |name: &str| vectors.inputs.iter().position(|n| n == name);
     let mut words = BTreeSet::new();
+    if spec.product == Product::Sram {
+        // One port: a cycle reads when the memory is enabled and `WE` is low, and its word
+        // is compared when the model defines every output bit afterwards.
+        let address: Vec<usize> = (0..org.addr_bits)
+            .filter_map(|b| input(&format!("ADDR[{b}]")))
+            .collect();
+        let (Some(we), true) = (input("WE"), address.len() == org.addr_bits as usize) else {
+            return words;
+        };
+        let ce = input("CE");
+        // Outputs that are compared at all: on a critical path, the ones that are kept.
+        let live: Vec<usize> = (0..vectors.outputs.len())
+            .filter(|j| vectors.cycles.iter().any(|(_, outs)| outs[*j].is_some()))
+            .collect();
+        for (ins, outs) in &vectors.cycles {
+            if !ins[we]
+                && ce.is_none_or(|i| ins[i])
+                && !live.is_empty()
+                && live.iter().all(|j| outs[*j].is_some())
+            {
+                let word = address
+                    .iter()
+                    .enumerate()
+                    .fold(0u32, |w, (b, i)| w | (u32::from(ins[*i]) << b));
+                if word < spec.words {
+                    words.insert(word);
+                }
+            }
+        }
+        return words;
+    }
     for n in 0..spec.ports.readers() {
         let address: Vec<usize> = (0..org.addr_bits)
             .filter_map(|b| input(&format!("R{n}_ADDR[{b}]")))
@@ -304,23 +397,50 @@ pub fn points(tech: &Tech, samples: u32) -> Vec<Point> {
 }
 
 /// Times of the stimulus, in seconds. Cycle `k` has its rising clock edge at
-/// `period / 2 + k * period`.
+/// `lead + period / 2 + k * period`.
 #[derive(Clone, Copy, Debug)]
 pub struct Timeline {
     /// Clock period.
     pub period: f64,
     /// Transition time of inputs and clocks.
     pub slew: f64,
+    /// Fraction of the period after the rising clock edge at which outputs are sampled.
+    pub sample_fraction: f64,
+    /// Time from the start of the run (the supply up, every node at 0 V) to the start of
+    /// the first period, the clock low and the inputs at their first values. A macro has no
+    /// reset: it powers up in a state of its own, often inside an access, which it leaves by
+    /// itself. Measured at the slow corner, 10 ns: 0.8 to 5.6 ns, whichever way the power-up
+    /// races go (`rs_1p_64x64`, standard-cell periphery: 4.45 ns), so half a period was not
+    /// enough for the first access. [`Timeline::POWER_UP_PERIODS`] periods for the check.
+    pub lead: f64,
 }
 
 impl Timeline {
+    /// Periods before the first one of a circuit check, for the macro to leave the state it
+    /// powered up in.
+    pub const POWER_UP_PERIODS: f64 = 1.0;
+
     /// Rising clock edge of cycle `k` (its midpoint).
     pub fn edge(&self, k: usize) -> f64 {
-        self.period * (0.5 + k as f64)
+        self.lead + self.period * (0.5 + k as f64)
     }
+    /// Sampling before the inputs of the next cycle arrive: for outputs that follow an
+    /// input without waiting for a clock (the read data of a register file).
+    pub const BEFORE_INPUTS: f64 = verilog::SAMPLE_FRACTION;
+    /// Sampling at the end of the cycle: for outputs that only a clock edge changes. What
+    /// such an output must do is be valid when the next edge comes.
+    pub const BEFORE_NEXT_EDGE: f64 = 0.97;
+
     /// Sampling point of cycle `k`.
     pub fn sample(&self, k: usize) -> f64 {
-        self.edge(k) + verilog::SAMPLE_FRACTION * self.period
+        self.edge(k) + self.sample_fraction * self.period
+    }
+    /// End of a run of `cycles` cycles: after the last sampling point and the last change
+    /// of the inputs.
+    pub fn end(&self, cycles: usize) -> f64 {
+        let last = cycles.saturating_sub(1);
+        self.change(last)
+            .max(self.sample(last) + 0.02 * self.period)
     }
     /// Time at which the inputs of cycle `k + 1` replace those of cycle `k` (midpoint).
     pub fn change(&self, k: usize) -> f64 {
@@ -343,8 +463,60 @@ fn top_node<'a>(post: &'a PostLayout, tech: &Tech, port: &str) -> Option<&'a str
     }
 }
 
+/// Set-up and hold time of every input that has them, by port name, in seconds.
+pub type Windows = BTreeMap<String, (f64, f64)>;
+
+/// The changes of an input that has its value of cycle `k` only from `setup` before to
+/// `hold` after the rising clock edge of that cycle, and the opposite value in between:
+/// after a window the opposite of the value it just had, and from the middle of the gap on
+/// the opposite of the value it is about to take. Returns the level at time zero and the
+/// midpoints of the changes with their new level.
+pub fn windowed(
+    values: &[bool],
+    timeline: Timeline,
+    setup: f64,
+    hold: f64,
+) -> Result<(bool, Vec<(f64, bool)>), String> {
+    // A transition before the window, the window, a transition after it, twice per period.
+    if setup + hold <= timeline.slew || timeline.period - setup - hold < 4.0 * timeline.slew {
+        return Err(format!(
+            "a window from {:.0} ps before to {:.0} ps after the edge does not fit a period of {:.0} ps with transitions of {:.0} ps",
+            setup * 1e12,
+            hold * 1e12,
+            timeline.period * 1e12,
+            timeline.slew * 1e12
+        ));
+    }
+    let Some(first) = values.first() else {
+        return Err("no cycles".into());
+    };
+    let mut level = !*first;
+    let mut changes: Vec<(f64, bool)> = Vec::new();
+    let mut to = |t: f64, new: bool, level: &mut bool| {
+        if *level != new {
+            changes.push((t, new));
+            *level = new;
+        }
+    };
+    let initial = level;
+    for (k, value) in values.iter().enumerate() {
+        let (open, close) = (timeline.edge(k) - setup, timeline.edge(k) + hold);
+        if open < timeline.slew {
+            return Err("the window of the first cycle begins before the run".into());
+        }
+        to(open, *value, &mut level);
+        to(close, !*value, &mut level);
+        if let Some(next) = values.get(k + 1) {
+            let middle = 0.5 * (close + timeline.edge(k + 1) - setup);
+            to(middle, !*next, &mut level);
+        }
+    }
+    Ok((initial, changes))
+}
+
 /// The simulator deck of one point. `dut` is the path of the extracted subcircuit as the
-/// deck includes it.
+/// deck includes it. With `windows`, an input named there is valid only inside its
+/// window around each rising clock edge (see [`windowed`]).
 pub fn deck(
     tech: &Tech,
     pdk_root: &Path,
@@ -354,6 +526,8 @@ pub fn deck(
     point: &Point,
     timeline: Timeline,
     dut: &str,
+    observe: &[String],
+    windows: Option<&Windows>,
 ) -> Result<String, String> {
     let sim = &tech.simulation;
     let vdd = point.corner.vdd;
@@ -361,22 +535,17 @@ pub fn deck(
     let mut s = String::new();
     writeln!(
         s,
-        "* {} post-layout: {} ({}, {} V, {} C), period {} ns",
+        "* {} post-layout: {} ({}, {} V, {} C), period {} ns, first period after {} ns",
         post.name,
         point.label,
         point.section,
         vdd,
         point.corner.temp_c,
-        timeline.period * 1e9
+        timeline.period * 1e9,
+        timeline.lead * 1e9
     )
     .unwrap();
-    writeln!(
-        s,
-        ".lib {} {}",
-        pdk_root.join(&tech.models.mos_lib).display(),
-        point.section
-    )
-    .unwrap();
+    s.push_str(&tech.models.deck_lines(pdk_root, &point.section));
     writeln!(s, ".include {dut}").unwrap();
     writeln!(
         s,
@@ -392,10 +561,15 @@ pub fn deck(
     let mut saved: Vec<String> = Vec::new();
     for port in design.ports.iter().filter(|p| p.kind == PortKind::Clock) {
         let c = node(&port.name)?;
+        if vectors.held_clocks.contains(&port.name) {
+            writeln!(s, "vck_{c} {c} 0 0").unwrap();
+            saved.push(format!("v({c})"));
+            continue;
+        }
         writeln!(
             s,
             "vck_{c} {c} 0 pulse(0 {vdd} {} {} {} {} {})",
-            ns(timeline.period / 2.0 - timeline.slew / 2.0),
+            ns(timeline.lead + timeline.period / 2.0 - timeline.slew / 2.0),
             ns(timeline.slew),
             ns(timeline.slew),
             ns(timeline.period / 2.0 - timeline.slew),
@@ -407,13 +581,28 @@ pub fn deck(
     for (i, port) in vectors.inputs.iter().enumerate() {
         let c = node(port)?;
         let level = |b: bool| if b { vdd } else { 0.0 };
-        let mut points = vec![format!("0 {}", level(vectors.cycles[0].0[i]))];
-        for k in 0..n - 1 {
-            let (old, new) = (vectors.cycles[k].0[i], vectors.cycles[k + 1].0[i]);
-            if old != new {
-                let t = timeline.change(k);
-                points.push(format!("{} {}", ns(t - timeline.slew / 2.0), level(old)));
-                points.push(format!("{} {}", ns(t + timeline.slew / 2.0), level(new)));
+        let mut points;
+        match windows.and_then(|w| w.get(port)) {
+            Some((setup, hold)) => {
+                let values: Vec<bool> = vectors.cycles.iter().map(|c| c.0[i]).collect();
+                let (initial, changes) = windowed(&values, timeline, *setup, *hold)
+                    .map_err(|e| format!("{port}: {e}"))?;
+                points = vec![format!("0 {}", level(initial))];
+                for (t, new) in changes {
+                    points.push(format!("{} {}", ns(t - timeline.slew / 2.0), level(!new)));
+                    points.push(format!("{} {}", ns(t + timeline.slew / 2.0), level(new)));
+                }
+            }
+            None => {
+                points = vec![format!("0 {}", level(vectors.cycles[0].0[i]))];
+                for k in 0..n - 1 {
+                    let (old, new) = (vectors.cycles[k].0[i], vectors.cycles[k + 1].0[i]);
+                    if old != new {
+                        let t = timeline.change(k);
+                        points.push(format!("{} {}", ns(t - timeline.slew / 2.0), level(old)));
+                        points.push(format!("{} {}", ns(t + timeline.slew / 2.0), level(new)));
+                    }
+                }
             }
         }
         write!(s, "vin_{c} {c} 0 pwl(").unwrap();
@@ -439,6 +628,12 @@ pub fn deck(
         let c = node(port)?;
         writeln!(s, "cl_{c} {c} 0 {}f", sim.output_load_ff).unwrap();
         saved.push(format!("v({c})"));
+    }
+    for net in observe {
+        let node = post
+            .internal(net)
+            .ok_or_else(|| format!("net {net} is not a node of the extracted netlist"))?;
+        saved.push(format!("v(xdut.{node})"));
     }
     saved.push("i(vvdd)".into());
     // No operating point: every node starts at zero with the supply on, and the first
@@ -471,7 +666,7 @@ pub fn deck(
         s,
         "tran {}p {} 0 {}p uic",
         sim.step_ps,
-        ns(timeline.change(n - 1)),
+        ns(timeline.end(n)),
         sim.max_step_ps
     )
     .unwrap();
@@ -498,6 +693,12 @@ pub struct Outcome {
     pub input_to_data_s: Option<f64>,
     /// Average power drawn from the supply over the run, in watts.
     pub average_power_w: f64,
+    /// Latest time after a rising clock edge at which an observed internal net came back
+    /// to the level it has at the end of the cycle, in seconds, and that net. An access
+    /// is over, and the next one may begin, when every observed net is back.
+    pub recovery_s: Option<f64>,
+    /// The net of [`Outcome::recovery_s`].
+    pub recovery_net: Option<String>,
     /// Wall-clock seconds of the simulator.
     pub wall_s: f64,
 }
@@ -511,9 +712,10 @@ pub fn judge(
     vdd: f64,
     timeline: Timeline,
     label: &str,
+    observe: &[String],
 ) -> Result<Outcome, String> {
     let n = vectors.cycles.len();
-    let end = timeline.change(n - 1);
+    let end = timeline.end(n);
     if waves.end() < end - timeline.slew {
         return Err(format!(
             "the run ends at {:.3} ns, before the last cycle at {:.3} ns",
@@ -531,6 +733,8 @@ pub fn judge(
         clock_to_data_s: None,
         input_to_data_s: None,
         average_power_w: 0.0,
+        recovery_s: None,
+        recovery_net: None,
         wall_s: 0.0,
     };
     let later = |slot: &mut Option<f64>, t: f64| {
@@ -577,6 +781,35 @@ pub fn judge(
             }
         }
     }
+    for net in observe {
+        let node = post
+            .internal(net)
+            .ok_or_else(|| format!("net {net} is not a node of the extracted netlist"))?;
+        let var = waves
+            .index(&format!("v(xdut.{node})"))
+            .ok_or_else(|| format!("v(xdut.{node}) is not in the waveforms"))?;
+        // From the second cycle on: the first ones start from the imposed state.
+        for k in 1..n {
+            let (from, to) = (
+                timeline.edge(k),
+                if k + 1 < n { timeline.edge(k + 1) } else { end },
+            );
+            // What a net does after the inputs of the next cycle change, when it was at its
+            // idle level then, is not the access: the inputs couple into it (a reference
+            // bitline of the two-port macro moved by 0.13 V that way). A net that is still
+            // away from its idle level then is timed to the end of the cycle.
+            let change = timeline.change(k).min(to);
+            let idle = waves.at(var, to);
+            let back_by_change = (waves.at(var, change) - idle).abs() <= margin * vdd;
+            let until = if back_by_change { change } else { to };
+            if let Some(t) = waves.settles(var, from, until, margin * vdd) {
+                if out.recovery_s.is_none_or(|old| t - from > old) {
+                    out.recovery_s = Some(t - from);
+                    out.recovery_net = Some(net.clone());
+                }
+            }
+        }
+    }
     let supply = waves
         .index("i(vvdd)")
         .ok_or("i(vvdd) is not in the waveforms")?;
@@ -598,6 +831,8 @@ pub fn run_point(
     dut: &Path,
     dir: &Path,
     limits: Limits,
+    observe: &[String],
+    windows: Option<&Windows>,
 ) -> Result<Outcome, ToolError> {
     let tool = tech.simulation.tool.as_str();
     fs::create_dir_all(dir).map_err(io)?;
@@ -610,6 +845,8 @@ pub fn run_point(
         point,
         timeline,
         &dut.display().to_string(),
+        observe,
+        windows,
     )
     .map_err(|e| other(tool, e))?;
     fs::write(dir.join("tb.spice"), text).map_err(io)?;
@@ -626,6 +863,7 @@ pub fn run_point(
         point.corner.vdd,
         timeline,
         &point.label,
+        observe,
     )
     .map_err(|e| other(tool, format!("{e}; see {}", log.display())))?;
     outcome.wall_s = run.wall_s;
@@ -693,6 +931,9 @@ pub struct CircuitOptions {
     /// Wall-clock limit of one simulator run in seconds; `None` derives it from the
     /// number of devices and cycles.
     pub timeout_s: Option<u64>,
+    /// Fraction of the period after the rising clock edge at which outputs are sampled
+    /// ([`Timeline::BEFORE_INPUTS`] or [`Timeline::BEFORE_NEXT_EDGE`]).
+    pub sample_fraction: f64,
 }
 
 impl CircuitOptions {
@@ -703,22 +944,224 @@ impl CircuitOptions {
     pub const SECONDS_PER_DEVICE_CYCLE: f64 = 0.25;
 }
 
+/// The netlists of a macro, ready to simulate.
+#[derive(Clone, Debug)]
+pub struct Prepared {
+    /// The whole macro as extracted (from the labelled copy when there is one).
+    pub whole: PostLayout,
+    /// By corner name: the netlist that corner simulates and the file it is written to.
+    /// The whole macro, or its critical path with the loads measured at that corner.
+    pub netlists: BTreeMap<String, (PostLayout, PathBuf)>,
+    /// By corner name: the netlist of [`Probe::fewer`], when one was asked for. Used to
+    /// extend the supply energy of a critical path to every output.
+    pub fewer: BTreeMap<String, (PostLayout, PathBuf)>,
+    /// What the reduction to the critical path removed, when there is one.
+    pub reduction: Option<reduce::Summary>,
+    /// Whether the netlists come from a labelled copy of the layout.
+    pub labelled: bool,
+}
+
+/// Expected values of the outputs that are not in `kept` are dropped: they are not
+/// compared.
+pub fn mask_outputs(vectors: &mut Vectors, kept: &[String]) {
+    let keep: Vec<bool> = vectors.outputs.iter().map(|o| kept.contains(o)).collect();
+    for (_, outs) in &mut vectors.cycles {
+        for (out, keep) in outs.iter_mut().zip(&keep) {
+            if !keep {
+                *out = None;
+            }
+        }
+    }
+}
+
+/// Extracts the layout of macro `name` and writes the netlist every corner simulates into
+/// `dir`. `ports` are the macro's ports in subcircuit order.
+///
+/// With a `probe`, the labelled copy is extracted as well and must give the same ports,
+/// devices and capacitance as `gds`; its netlist is the one used. With a reduction, each
+/// corner gets the critical path with the loads of the removed parts measured there.
+pub fn prepare(
+    name: &str,
+    ports: &[String],
+    tech: &Tech,
+    pdk_root: &Path,
+    gds: &Path,
+    probe: Option<Probe<'_>>,
+    dir: &Path,
+) -> Result<Prepared, String> {
+    let extraction = extract::extract(tech, pdk_root, gds, name, &dir.join("extract"))
+        .map_err(|e| e.to_string())?;
+    if let Some(missing) = ports.iter().find(|p| !extraction.ports.contains(p)) {
+        return Err(format!("port {missing} is not labelled in the layout"));
+    }
+    let observe: &[String] = probe.map_or(&[], |p| p.observe);
+    let post = match probe {
+        None => PostLayout::read(&extraction.netlist, name, ports).map_err(|e| e.to_string())?,
+        Some(probe) => {
+            // The labelled copy: same ports, same devices, same capacitance, or no
+            // verdict. The netlist of the layout itself is only counted.
+            let plain = extract::count(&extraction.netlist).map_err(|e| e.to_string())?;
+            let labelled = extract::extract(tech, pdk_root, probe.gds, name, &dir.join("probe"))
+                .map_err(|e| format!("labelled layout: {e}"))?;
+            if labelled.ports != extraction.ports {
+                return Err("the labelled layout has other ports than the layout".into());
+            }
+            let labelled = PostLayout::read(&labelled.netlist, name, ports)
+                .map_err(|e| format!("labelled layout: {e}"))?;
+            if !plain.same_as(&labelled.counts()) {
+                return Err(format!(
+                    "the labelled layout extracts to {}; the layout to {plain}",
+                    labelled.counts()
+                ));
+            }
+            if let Some(missing) = observe.iter().find(|n| labelled.internal(n).is_none()) {
+                return Err(format!(
+                    "net {missing} is not a node of the labelled layout"
+                ));
+            }
+            labelled
+        }
+    };
+    let mut netlists: BTreeMap<String, (PostLayout, PathBuf)> = BTreeMap::new();
+    let mut fewer: BTreeMap<String, (PostLayout, PathBuf)> = BTreeMap::new();
+    let mut summary = None;
+    match probe.and_then(|p| p.reduction) {
+        None => {
+            let dut = dir.join("dut.spice");
+            fs::write(&dut, post.to_spice()).map_err(|e| e.to_string())?;
+            for corner in &tech.corners {
+                netlists.insert(corner.name.clone(), (post.clone(), dut.clone()));
+            }
+        }
+        Some(reduction) => {
+            let classes = reduce::device_classes(&post);
+            for corner in &tech.corners {
+                let at = |e: String| format!("critical path at {}: {e}", corner.name);
+                let loads = reduce::measure_loads(
+                    tech,
+                    pdk_root,
+                    corner,
+                    &classes,
+                    &dir.join("loads").join(&corner.name),
+                )
+                .map_err(|e| at(e.to_string()))?;
+                let (reduced, removed) = reduce::reduce(
+                    &post,
+                    &tech.stdcells.power,
+                    &tech.stdcells.ground,
+                    &tech.extract.pull_up_model,
+                    reduction,
+                    &loads,
+                )
+                .map_err(at)?;
+                if let Some(missing) = observe.iter().find(|n| reduced.internal(n).is_none()) {
+                    return Err(format!(
+                        "observed net {missing} is not part of the critical path"
+                    ));
+                }
+                let dut = dir.join(format!("dut_{}.spice", corner.name));
+                fs::write(&dut, reduced.to_spice()).map_err(|e| e.to_string())?;
+                netlists.insert(corner.name.clone(), (reduced, dut));
+                summary.get_or_insert(removed);
+                if let Some(second) = probe.and_then(|p| p.fewer) {
+                    let (reduced, _) = reduce::reduce(
+                        &post,
+                        &tech.stdcells.power,
+                        &tech.stdcells.ground,
+                        &tech.extract.pull_up_model,
+                        second,
+                        &loads,
+                    )
+                    .map_err(at)?;
+                    let dut = dir.join(format!("dut_{}_fewer.spice", corner.name));
+                    fs::write(&dut, reduced.to_spice()).map_err(|e| e.to_string())?;
+                    fewer.insert(corner.name.clone(), (reduced, dut));
+                }
+            }
+        }
+    }
+    Ok(Prepared {
+        whole: post,
+        netlists,
+        fewer,
+        reduction: summary,
+        labelled: probe.is_some(),
+    })
+}
+
+/// What the timing views of a macro state for a corner, by corner name: the simulation
+/// holds the macro to it.
+#[derive(Clone, Debug, Default)]
+pub struct Stated {
+    /// Minimum clock period in picoseconds.
+    pub periods_ps: BTreeMap<String, f64>,
+    /// Set-up and hold times of the inputs.
+    pub windows: BTreeMap<String, Windows>,
+}
+
+/// The layout with a name on every routed net, and what to watch in it.
+#[derive(Clone, Copy, Debug)]
+pub struct Probe<'a> {
+    /// The labelled copy of the layout (see [`crate::probe`]).
+    pub gds: &'a Path,
+    /// Internal nets whose return to idle is timed in every cycle.
+    pub observe: &'a [String],
+    /// Simulate the critical path only (see [`crate::reduce`]): the fan-in of the kept
+    /// pins with the named nets tied. Outputs that are not kept are not compared.
+    pub reduction: Option<&'a Reduction>,
+    /// A second critical path that keeps fewer outputs, prepared beside the first: the
+    /// difference between the two is what one output costs (see [`Prepared::fewer`]).
+    pub fewer: Option<&'a Reduction>,
+}
+
 /// Extracts the layout, simulates it at every point and on the control, and returns the
 /// check record. `base` is the directory evidence paths are relative to; work files go to
 /// `dir`.
+///
+/// With a `probe`, the labelled copy is extracted as well and must give the same devices
+/// and the same capacitance as `gds`; its netlist is the one simulated, and the nets it
+/// names can be watched.
+///
+/// `stated` gives what the timing views state. A corner with a stated minimum period runs
+/// at it (the others at `options.period_ps`). A corner with stated set-up and hold times
+/// is run once more with every input valid only inside its window around the clock edge
+/// and inverted outside it: the macro must work with exactly what its view asks for.
 pub fn check(
     spec: &MemorySpec,
     design: &Design,
     tech: &Tech,
     pdk_root: &Path,
     gds: &Path,
+    probe: Option<Probe<'_>>,
     base: &Path,
     dir: &Path,
     options: CircuitOptions,
+    stated: &Stated,
 ) -> CheckRecord {
     let mut record = CheckRecord::unverified("not run");
     let sim = &tech.simulation;
-    let all = points(tech, options.mismatch_samples);
+    let mut all = points(tech, options.mismatch_samples);
+    // One more nominal run per corner whose view states constraints.
+    let window_label = |corner: &str| format!("{corner}_window");
+    for corner in &tech.corners {
+        if stated.windows.contains_key(&corner.name) {
+            all.push(Point {
+                label: window_label(&corner.name),
+                corner: corner.clone(),
+                section: corner.mos_section.clone(),
+                seed: None,
+            });
+        }
+    }
+    if !stated.windows.is_empty() {
+        record.scope.insert(
+            "constraints".into(),
+            format!(
+                "one more run at {}: every input has its value only from the set-up time its timing view states before the rising clock edge to the stated hold time after it, and the opposite value in between",
+                stated.windows.keys().cloned().collect::<Vec<_>>().join(", ")
+            ),
+        );
+    }
     record
         .scope
         .insert("parasitics".into(), tech.extract.parasitics.clone());
@@ -740,12 +1183,17 @@ pub fn check(
         format!("{} samples per corner from the mismatch sections of the model library; a sample count, not a yield", options.mismatch_samples),
     );
     let focus = (!options.every_word).then(|| verilog::focus_words(spec));
+    let read_back = if spec.product == Product::Sram {
+        ", one read of each"
+    } else {
+        ""
+    };
     record.scope.insert(
         "stimulus".into(),
         match &focus {
-            None => format!("one write to every word, then {} random cycles, seed 1; the vectors of the Verilog model", options.cycles),
+            None => format!("one write to every word{read_back}, then {} random cycles, seed 1; the vectors of the Verilog model", options.cycles),
             Some(words) => format!(
-                "{} of {} words addressed ({}: every address bit at both values): one write to each, then {} random cycles among them, seed 1; the vectors of the Verilog model",
+                "{} of {} words addressed ({}: every address bit at both values): one write to each{read_back}, then {} random cycles among them, seed 1; the vectors of the Verilog model",
                 words.len(),
                 spec.words,
                 words.iter().map(u32::to_string).collect::<Vec<_>>().join(", "),
@@ -753,9 +1201,21 @@ pub fn check(
             ),
         },
     );
-    record
-        .scope
-        .insert("period_ps".into(), format!("{}", options.period_ps));
+    let period_of = |corner: &str| {
+        stated
+            .periods_ps
+            .get(corner)
+            .copied()
+            .unwrap_or(options.period_ps)
+    };
+    record.scope.insert(
+        "period_ps".into(),
+        tech.corners
+            .iter()
+            .map(|c| format!("{} {:.0}", c.name, period_of(&c.name)))
+            .collect::<Vec<_>>()
+            .join(", "),
+    );
     record.scope.insert(
         "inputs".into(),
         format!(
@@ -767,9 +1227,9 @@ pub fn check(
     record.scope.insert(
         "outputs".into(),
         format!(
-            "{} fF load; sampled at {} % of the period after the rising clock edge; correct within {} % of the supply from the expected rail",
+            "{} fF load; sampled at {:.0} % of the period after the rising clock edge; correct within {} % of the supply from the expected rail",
             sim.output_load_ff,
-            verilog::SAMPLE_FRACTION * 100.0,
+            options.sample_fraction * 100.0,
             sim.level_margin * 100.0
         ),
     );
@@ -821,33 +1281,16 @@ pub fn check(
             return record;
         }
     };
-    let extraction = match extract::extract(tech, pdk_root, gds, &spec.name, &dir.join("extract")) {
-        Ok(x) => x,
-        Err(e) => {
-            fail(&mut record, e.to_string());
-            return record;
-        }
-    };
     let ports: Vec<String> = design.ports.iter().map(|p| p.name.clone()).collect();
-    if let Some(missing) = ports.iter().find(|p| !extraction.ports.contains(p)) {
-        fail(
-            &mut record,
-            format!("port {missing} is not labelled in the layout"),
-        );
-        return record;
-    }
-    let post = match PostLayout::read(&extraction.netlist, &spec.name, &ports) {
+    let observe: &[String] = probe.map_or(&[], |p| p.observe);
+    let prepared = match prepare(&spec.name, &ports, tech, pdk_root, gds, probe, dir) {
         Ok(p) => p,
         Err(e) => {
-            fail(&mut record, e.to_string());
+            fail(&mut record, e);
             return record;
         }
     };
-    let dut = dir.join("dut.spice");
-    if let Err(e) = fs::write(&dut, post.to_spice()) {
-        fail(&mut record, e.to_string());
-        return record;
-    }
+    let post = &prepared.whole;
     record.values.insert("devices".into(), post.devices as f64);
     record
         .values
@@ -855,11 +1298,81 @@ pub fn check(
     record
         .values
         .insert("capacitance_ff".into(), post.capacitance_f * 1e15);
-    let timeline = Timeline {
-        period: options.period_ps * 1e-12,
-        slew: sim.input_slew_ps * 1e-12,
+    record
+        .values
+        .insert("resistors".into(), post.resistors as f64);
+    if prepared.labelled {
+        record.scope.insert(
+            "netlist".into(),
+            "extracted from a copy of the layout with a text label on every routed net; the layout itself extracts to the same devices and the same capacitance".into(),
+        );
+        if !observe.is_empty() {
+            record.scope.insert(
+                "observed".into(),
+                format!(
+                    "internal nets timed in every cycle: {}; recovery is the latest return of one of them to the level it has at the end of the cycle (within {} % of the supply), not counting what a net that is back by then does after the inputs of the next cycle change",
+                    observe.join(", "),
+                    sim.level_margin * 100.0
+                ),
+            );
+        }
+    }
+    let reduction = probe.and_then(|p| p.reduction);
+    let mut vectors = vectors;
+    if let (Some(reduction), Some(summary)) = (reduction, &prepared.reduction) {
+        record
+            .values
+            .insert("critical_path.devices".into(), summary.devices_out as f64);
+        record
+            .values
+            .insert("critical_path.tied_off".into(), summary.tied_off as f64);
+        record
+            .values
+            .insert("critical_path.gate_loads".into(), summary.gate_loads as f64);
+        record.values.insert(
+            "critical_path.gate_load_ff".into(),
+            summary.gate_load_f * 1e15,
+        );
+        record.values.insert(
+            "critical_path.off_load_ff".into(),
+            summary.off_load_f * 1e15,
+        );
+        record.scope.insert(
+            "critical_path".into(),
+            format!(
+                "{} Simulated: {} of {} transistors. A transistor whose gate is tied off is replaced by its measured off-state capacitance ({} of them), a removed transistor on a kept node by its measured gate capacitance ({}); coupling to removed nodes goes to ground. Power values are those of the kept part only.",
+                reduction.description,
+                summary.devices_out,
+                summary.devices_in,
+                summary.tied_off,
+                summary.gate_loads
+            ),
+        );
+        // Outputs outside the critical path are not compared.
+        mask_outputs(&mut vectors, &reduction.keep_pins);
+    }
+    let vectors = vectors;
+    let netlists = &prepared.netlists;
+    let compared_outputs = match reduction {
+        None => vectors.outputs.len(),
+        Some(r) => vectors
+            .outputs
+            .iter()
+            .filter(|o| r.keep_pins.contains(o))
+            .count(),
     };
-    let work = post.devices as f64 * vectors.cycles.len() as f64;
+    let simulated = netlists
+        .values()
+        .map(|(p, _)| p.devices)
+        .max()
+        .unwrap_or(post.devices);
+    let timeline_of = |corner: &str| Timeline {
+        period: period_of(corner) * 1e-12,
+        slew: sim.input_slew_ps * 1e-12,
+        sample_fraction: options.sample_fraction,
+        lead: Timeline::POWER_UP_PERIODS * period_of(corner) * 1e-12,
+    };
+    let work = simulated as f64 * vectors.cycles.len() as f64;
     let limits = Limits {
         timeout_s: options.timeout_s.unwrap_or_else(|| {
             Limits::DECK
@@ -875,9 +1388,20 @@ pub fn check(
             limits.timeout_s, limits.memory_mib
         ),
     );
-    // The control: one output without its pull-up devices, at the first corner.
-    let control = vectors.outputs.first().and_then(|port| {
-        post.without_drivers(port, &tech.extract.pull_up_model)
+    let typical = all
+        .iter()
+        .find(|p| p.label == "typ")
+        .unwrap_or(&all[0])
+        .clone();
+    // The control: one compared output without its pull-up devices, at the typical corner.
+    let control_port = match reduction {
+        None => vectors.outputs.first(),
+        Some(r) => vectors.outputs.iter().find(|o| r.keep_pins.contains(o)),
+    };
+    let control = control_port.and_then(|port| {
+        netlists[&typical.corner.name]
+            .0
+            .without_drivers(port, &tech.extract.pull_up_model)
             .map(|c| (port.clone(), c))
     });
     let control_dut = dir.join("control").join("dut.spice");
@@ -889,14 +1413,14 @@ pub fn check(
             return record;
         }
     }
-    let typical = all
-        .iter()
-        .find(|p| p.label == "typ")
-        .unwrap_or(&all[0])
-        .clone();
     let mut jobs: Vec<Box<dyn FnOnce() -> Result<Outcome, ToolError> + Send + '_>> = Vec::new();
     for point in &all {
-        let (post, vectors, dut) = (&post, &vectors, &dut);
+        let (post, dut) = &netlists[&point.corner.name];
+        let vectors = &vectors;
+        let timeline = timeline_of(&point.corner.name);
+        let windows = (point.label == window_label(&point.corner.name))
+            .then(|| stated.windows.get(&point.corner.name))
+            .flatten();
         jobs.push(Box::new(move || {
             run_point(
                 tech,
@@ -909,11 +1433,14 @@ pub fn check(
                 dut,
                 &dir.join(&point.label),
                 limits,
+                observe,
+                windows,
             )
         }));
     }
     if let Some((_, broken)) = &control {
         let (vectors, control_dut, typical) = (&vectors, &control_dut, &typical);
+        let timeline = timeline_of(&typical.corner.name);
         jobs.push(Box::new(move || {
             run_point(
                 tech,
@@ -926,6 +1453,8 @@ pub fn check(
                 control_dut,
                 &dir.join("control"),
                 limits,
+                &[],
+                None,
             )
         }));
     }
@@ -933,7 +1462,10 @@ pub fn check(
     let control_result = control
         .as_ref()
         .map(|_| results.pop().expect("the control ran"));
-    let mut files = vec![dut.clone(), dir.join("vectors").join("vectors.txt")];
+    let mut files: Vec<PathBuf> = netlists.values().map(|(_, dut)| dut.clone()).collect();
+    files.sort();
+    files.dedup();
+    files.push(dir.join("vectors").join("vectors.txt"));
     let (mut checks, mut mismatches) = (0u64, 0u64);
     let mut outcomes = Vec::new();
     let mut errors = Vec::new();
@@ -963,6 +1495,11 @@ pub fn check(
                     record
                         .values
                         .insert(format!("{}.input_to_data_ps", o.label), t * 1e12);
+                }
+                if let Some(t) = o.recovery_s {
+                    record
+                        .values
+                        .insert(format!("{}.recovery_ps", o.label), t * 1e12);
                 }
                 outcomes.push(o);
             }
@@ -1002,7 +1539,9 @@ pub fn check(
         .zip(&all)
         .filter(|(o, p)| p.seed.is_some() && o.mismatches == 0)
         .count() as u64;
-    let cell_samples = mismatch_runs * words.len() as u64 * u64::from(spec.width);
+    let cell_samples = mismatch_runs
+        * words.len() as u64
+        * (u64::from(spec.width) * compared_outputs as u64 / vectors.outputs.len().max(1) as u64);
     record
         .values
         .insert("words_checked".into(), words.len() as f64);
@@ -1029,10 +1568,11 @@ pub fn check(
     };
     record.summary = if mismatches == 0 {
         format!(
-            "{checks} output samples in {} runs ({} corners, {} with mismatch) equal the model",
+            "{checks} output samples in {} runs ({} corners, {} with mismatch, {} with inputs confined to their stated windows) equal the model",
             all.len(),
             tech.corners.len(),
-            all.len() - tech.corners.len()
+            all.iter().filter(|p| p.seed.is_some()).count(),
+            stated.windows.len()
         )
     } else {
         let first: Vec<String> = outcomes
@@ -1108,15 +1648,101 @@ mod tests {
     }
 
     #[test]
+    fn the_words_of_an_sram_that_count_are_the_ones_read() {
+        let spec = MemorySpec::from_toml(
+            "name='s'\nproduct='sram'\npdk='x'\nwords=4\nwidth=1\nports='1rw'\nchip_enable=true",
+        )
+        .unwrap();
+        let mut d = Design::new("s", "VDD", "VSS");
+        d.port("CLK", PortDir::Input, PortKind::Clock, PinHint::Corner);
+        d.port("CE", PortDir::Input, PortKind::Signal, PinHint::Corner);
+        d.port("WE", PortDir::Input, PortKind::Signal, PinHint::Corner);
+        d.bus_port("ADDR", 0, PortDir::Input, PinHint::Corner);
+        d.bus_port("ADDR", 1, PortDir::Input, PinHint::Corner);
+        d.bus_port("DIN", 0, PortDir::Input, PinHint::Bit(0));
+        d.bus_port("DOUT", 0, PortDir::Output, PinHint::Bit(0));
+        // A write to word 1, a disabled read of word 2, a read of word 3 before the model
+        // defines the output, and a read of word 1.
+        let text = "VEC 0 CE=1 WE=1 ADDR=01 DIN=1 DOUT=x\nVEC 1 CE=0 WE=0 ADDR=10 DIN=0 DOUT=0\n\
+                    VEC 2 CE=1 WE=0 ADDR=11 DIN=0 DOUT=x\nVEC 3 CE=1 WE=0 ADDR=01 DIN=0 DOUT=1\n";
+        let mut v = parse_vectors(text, &d).unwrap();
+        assert_eq!(
+            words_checked(&spec, &v).into_iter().collect::<Vec<_>>(),
+            [1]
+        );
+        // An output that is never compared does not stand in the way; no output does.
+        v.outputs.push("DOUT[1]".into());
+        for (_, outs) in &mut v.cycles {
+            outs.push(None);
+        }
+        assert_eq!(words_checked(&spec, &v).len(), 1);
+        mask_outputs(&mut v, &[]);
+        assert!(words_checked(&spec, &v).is_empty());
+    }
+
+    #[test]
     fn the_timeline_orders_change_edge_and_sample() {
         let t = Timeline {
             period: 10e-9,
             slew: 50e-12,
+            sample_fraction: Timeline::BEFORE_INPUTS,
+            lead: 0.0,
         };
         assert!((t.edge(0) - 5e-9).abs() < 1e-18);
         assert!((t.sample(0) - 10.5e-9).abs() < 1e-18);
         assert!((t.change(0) - 11e-9).abs() < 1e-18);
         assert!(t.change(0) < t.edge(1) && t.edge(1) < t.sample(1));
+        // A run ends after its last change of inputs, or after its last sample when that
+        // comes later.
+        assert!((t.end(2) - t.change(1)).abs() < 1e-18);
+        let late = Timeline {
+            sample_fraction: Timeline::BEFORE_NEXT_EDGE,
+            ..t
+        };
+        assert!(late.sample(1) > late.change(1) && late.sample(1) < late.edge(2));
+        assert!(late.end(2) > late.sample(1) && late.end(2) < late.edge(2));
+        // A lead moves every time of the stimulus by itself.
+        let led = Timeline { lead: 10e-9, ..t };
+        for k in 0..3 {
+            assert!((led.edge(k) - t.edge(k) - 10e-9).abs() < 1e-18);
+            assert!((led.sample(k) - t.sample(k) - 10e-9).abs() < 1e-18);
+            assert!((led.change(k) - t.change(k) - 10e-9).abs() < 1e-18);
+        }
+        assert!((led.end(3) - t.end(3) - 10e-9).abs() < 1e-18);
+    }
+
+    #[test]
+    fn a_windowed_input_is_valid_around_the_edge_and_inverted_elsewhere() {
+        let t = Timeline {
+            period: 10e-9,
+            slew: 50e-12,
+            sample_fraction: Timeline::BEFORE_NEXT_EDGE,
+            lead: 0.0,
+        };
+        // Values 1, 1, 0: set-up 1 ns, hold 2 ns. Edges at 5, 15, 25 ns.
+        let (initial, changes) = windowed(&[true, true, false], t, 1e-9, 2e-9).unwrap();
+        assert!(!initial);
+        let at = |time_ns: f64| {
+            changes
+                .iter()
+                .take_while(|(t, _)| *t <= time_ns * 1e-9)
+                .last()
+                .map_or(initial, |(_, level)| *level)
+        };
+        // Cycle 0: valid from 4 to 7 ns.
+        assert!(!at(3.9) && at(4.1) && at(6.9) && !at(7.1));
+        // The next value is the same: the gap stays inverted, up to the window at 14 ns.
+        assert!(!at(10.0) && !at(13.9) && at(14.1) && at(16.9) && !at(17.1));
+        // The next value is 0: from the middle of the gap (20.5 ns) on the input shows 1,
+        // the opposite of what is coming, until the window opens at 24 ns.
+        assert!(!at(20.4) && at(20.6) && at(23.9) && !at(24.1) && !at(26.9) && at(27.1));
+        // A negative set-up time: the value arrives after the edge.
+        let (_, late) = windowed(&[true], t, -0.5e-9, 2e-9).unwrap();
+        assert!((late[0].0 - 5.5e-9).abs() < 1e-15 && late[0].1);
+        // Windows that do not fit are refused.
+        assert!(windowed(&[true, false], t, 6e-9, 4e-9).is_err());
+        assert!(windowed(&[true], t, 6e-9, 1e-9).is_err());
+        assert!(windowed(&[true], t, 0.0, 0.0).is_err());
     }
 
     #[test]

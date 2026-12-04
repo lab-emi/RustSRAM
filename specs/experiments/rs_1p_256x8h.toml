@@ -1,0 +1,12 @@
+# Experiment (2026-11-12): rs_1p_256x8 with its unselected columns held at the precharge level (build with RUSTSRAM_HOLD_UNSELECTED=1).
+# The prebuilt macro has 8 words per row (32 rows, 64 columns) and a BIST interface, which RustSRAM does not build.
+# Words per row are our choice: 8 here (32 rows, 64 columns).
+name = "rs_1p_256x8h"
+product = "sram"
+pdk = "ihp-sg13g2"
+words = 256
+width = 8
+ports = "1rw"
+column_mux = 8
+write_mask = "bit"
+chip_enable = true

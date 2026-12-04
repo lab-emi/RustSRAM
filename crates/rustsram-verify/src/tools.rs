@@ -1,21 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Running external tools as bounded child processes.
 //!
-//! Every tool runs under a wall-clock limit and, where `systemd-run` is available, in its
-//! own cgroup scope with a memory limit, so a runaway run ends in that scope and not in a
-//! host-wide out-of-memory kill. A tool that is not installed yields [`ToolError::Missing`];
-//! callers turn that into an `unverified` check, never into a pass.
+//! Every tool runs in its own process group under a wall-clock limit and a memory limit.
+//! The limits are enforced by this process: it polls the child, sums the resident memory
+//! of the group, and ends the whole group when a limit is passed. Where `systemd-run` is
+//! available the tool also runs in its own cgroup scope with the same memory limit, so a
+//! runaway allocation between two polls ends in that scope and not in a host-wide
+//! out-of-memory kill. A tool that is not installed yields [`ToolError::Missing`]; callers
+//! turn that into an `unverified` check, never into a pass.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::Instant;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// Limits of one tool run.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     /// Wall-clock limit in seconds.
     pub timeout_s: u64,
-    /// Memory limit of the scope in mebibytes.
+    /// Memory limit of the run in mebibytes (resident memory of its process group).
     pub memory_mib: u64,
 }
 
@@ -54,6 +57,14 @@ pub enum ToolError {
         /// The limit.
         seconds: u64,
     },
+    /// The run hit its memory limit.
+    #[error("{tool} exceeded its memory limit of {mib} MiB")]
+    Memory {
+        /// Tool name.
+        tool: String,
+        /// The limit.
+        mib: u64,
+    },
     /// The tool exited with a failure status.
     #[error("{tool} exited with status {status}; see {log}")]
     Failed {
@@ -73,6 +84,10 @@ pub struct Run {
     pub wall_s: f64,
     /// File with the combined standard output and error.
     pub log: PathBuf,
+    /// Largest resident memory of the run's process group that was sampled, in mebibytes.
+    /// `None` when no sample was taken (a run shorter than the first sampling interval, or
+    /// a host without `ps`).
+    pub peak_rss_mib: Option<u64>,
 }
 
 /// The absolute path of an executable on `PATH`.
@@ -110,6 +125,63 @@ pub fn version(tool: &str, args: &[&str]) -> Result<String, ToolError> {
         .to_string())
 }
 
+/// Resident memory of every process of group `group`, in kibibytes. `None` when the
+/// process table could not be read.
+fn group_rss_kib(group: u32) -> Option<u64> {
+    let out = Command::new(which("ps")?)
+        .args(["-axo", "pgid=,rss="])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(sum_group_rss(&String::from_utf8_lossy(&out.stdout), group))
+}
+
+/// Sums the second column of the lines of `table` whose first column is `group`.
+fn sum_group_rss(table: &str, group: u32) -> u64 {
+    table
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let pgid: u32 = fields.next()?.parse().ok()?;
+            let rss: u64 = fields.next()?.parse().ok()?;
+            (pgid == group).then_some(rss)
+        })
+        .sum()
+}
+
+/// Sends `signal` to every process of group `group`.
+fn signal_group(signal: &str, group: u32) {
+    let kill = which("kill").unwrap_or_else(|| PathBuf::from("/bin/kill"));
+    let _ = Command::new(kill)
+        .arg(format!("-{signal}"))
+        .arg(format!("-{group}"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// Ends the process group of `child`: a request to terminate, and a kill for whatever is
+/// still there ten seconds later.
+fn stop(child: &mut Child) {
+    let group = child.id();
+    signal_group("TERM", group);
+    let asked = Instant::now();
+    while asked.elapsed() < Duration::from_secs(10) {
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    signal_group("KILL", group);
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// Runs `tool args…` in `cwd` with the given limits, writing its output to `log`.
 pub fn run(
     tool: &str,
@@ -124,44 +196,153 @@ pub fn run(
         source,
     };
     let file = std::fs::File::create(log).map_err(io)?;
-    let mut command;
-    let timeout = which("timeout").ok_or_else(|| ToolError::Missing("timeout".into()))?;
-    if let Some(systemd) = which("systemd-run") {
-        command = Command::new(systemd);
-        command.args(["--user", "--scope", "-q"]);
-        command
-            .arg("-p")
-            .arg(format!("MemoryMax={}M", limits.memory_mib));
-        command
-            .arg("-p")
-            .arg(format!("MemorySwapMax={}M", limits.memory_mib / 8));
-        command.arg(timeout);
-    } else {
-        command = Command::new(timeout);
-    }
-    command
-        .arg("--signal=TERM")
-        .arg("--kill-after=10")
-        .arg(limits.timeout_s.to_string());
-    command.arg(exe).args(args);
-    command.current_dir(cwd).stdin(Stdio::null());
+    let mut command = match which("systemd-run") {
+        Some(systemd) => {
+            let mut command = Command::new(systemd);
+            command.args(["--user", "--scope", "-q"]);
+            command
+                .arg("-p")
+                .arg(format!("MemoryMax={}M", limits.memory_mib));
+            command
+                .arg("-p")
+                .arg(format!("MemorySwapMax={}M", limits.memory_mib / 8));
+            command.arg(exe);
+            command
+        }
+        None => Command::new(exe),
+    };
+    command.args(args).current_dir(cwd).stdin(Stdio::null());
     command.stdout(file.try_clone().map_err(io)?).stderr(file);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        command.process_group(0);
+    }
     let start = Instant::now();
-    let status = command.status().map_err(io)?;
+    let mut child = command.spawn().map_err(io)?;
+    let group = child.id();
+    let mut peak_kib: Option<u64> = None;
+    // The process is polled often at first, so that a short run costs little, and the
+    // memory of its group is sampled every two seconds once it has run for a while.
+    let mut poll = Duration::from_millis(5);
+    let mut next_sample = Duration::from_millis(500);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            Err(source) => {
+                stop(&mut child);
+                return Err(io(source));
+            }
+        }
+        let elapsed = start.elapsed();
+        if elapsed.as_secs() >= limits.timeout_s {
+            stop(&mut child);
+            return Err(ToolError::Timeout {
+                tool: tool.to_string(),
+                seconds: limits.timeout_s,
+            });
+        }
+        if elapsed >= next_sample {
+            next_sample = elapsed + Duration::from_secs(2).min(elapsed);
+            if let Some(kib) = group_rss_kib(group) {
+                peak_kib = Some(peak_kib.unwrap_or(0).max(kib));
+                if kib > limits.memory_mib.saturating_mul(1024) {
+                    stop(&mut child);
+                    return Err(ToolError::Memory {
+                        tool: tool.to_string(),
+                        mib: limits.memory_mib,
+                    });
+                }
+            }
+        }
+        std::thread::sleep(poll);
+        poll = (poll * 2).min(Duration::from_millis(100));
+    };
     let wall_s = start.elapsed().as_secs_f64();
     match status.code() {
         Some(0) => Ok(Run {
             wall_s,
             log: log.to_path_buf(),
-        }),
-        Some(124) | Some(137) => Err(ToolError::Timeout {
-            tool: tool.to_string(),
-            seconds: limits.timeout_s,
+            peak_rss_mib: peak_kib.map(|kib| kib.div_ceil(1024)),
         }),
         code => Err(ToolError::Failed {
             tool: tool.to_string(),
             status: code.unwrap_or(-1),
             log: log.to_path_buf(),
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("rustsram-tools-test-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_memory_of_a_group_is_the_sum_of_its_processes() {
+        let table = "  100   2048\n  100    512\n  200   9999\nbad line\n  100\n";
+        assert_eq!(sum_group_rss(table, 100), 2560);
+        assert_eq!(sum_group_rss(table, 300), 0);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_run_reports_its_output_and_a_failure_its_status() {
+        let dir = scratch("status");
+        let log = dir.join("ok.log");
+        let args = |script: &str| vec!["-c".to_string(), script.to_string()];
+        let run = run("sh", &args("echo hello"), &dir, &log, Limits::SMALL).unwrap();
+        assert_eq!(std::fs::read_to_string(&run.log).unwrap(), "hello\n");
+        let failed = super::run("sh", &args("exit 3"), &dir, &log, Limits::SMALL);
+        assert!(matches!(failed, Err(ToolError::Failed { status: 3, .. })));
+        let missing = super::run("no-such-tool-xyz", &[], &dir, &log, Limits::SMALL);
+        assert!(matches!(missing, Err(ToolError::Missing(_))));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_run_past_its_time_limit_is_ended_with_its_children() {
+        let dir = scratch("timeout");
+        let log = dir.join("slow.log");
+        let limits = Limits {
+            timeout_s: 1,
+            memory_mib: 1024,
+        };
+        // The shell starts a second process and waits for it: both must be gone afterwards.
+        let script = "sleep 600 & echo $! > child.pid; wait";
+        let start = Instant::now();
+        let result = run("sh", &["-c".into(), script.into()], &dir, &log, limits);
+        assert!(matches!(result, Err(ToolError::Timeout { seconds: 1, .. })));
+        assert!(start.elapsed() < Duration::from_secs(30));
+        let pid = std::fs::read_to_string(dir.join("child.pid")).unwrap();
+        let alive = Command::new("kill")
+            .args(["-0", pid.trim()])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(!alive.success(), "the child of the tool is still running");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_run_past_its_memory_limit_is_ended() {
+        let dir = scratch("memory");
+        let log = dir.join("big.log");
+        // Zero mebibytes: any resident memory at the first sample is over the limit.
+        let limits = Limits {
+            timeout_s: 60,
+            memory_mib: 0,
+        };
+        let result = run("sh", &["-c".into(), "sleep 30".into()], &dir, &log, limits);
+        if which("ps").is_some() {
+            assert!(matches!(result, Err(ToolError::Memory { mib: 0, .. })));
+        }
     }
 }

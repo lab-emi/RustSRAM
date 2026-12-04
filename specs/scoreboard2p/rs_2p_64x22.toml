@@ -1,0 +1,10 @@
+# Counterpart of the PDK's prebuilt RM_IHPSG13_2P_64x22_c2: 64 words of 22 bits, two read/write ports.
+# Words per row are our choice: 2 here (32 rows, 44 columns).
+name = "rs_2p_64x22"
+product = "sram"
+pdk = "ihp-sg13g2"
+words = 64
+width = 22
+ports = "2rw"
+column_mux = 2
+chip_enable = true

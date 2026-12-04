@@ -377,7 +377,7 @@ pub fn rectilinear_to_rects(pts: &[Point]) -> Option<Vec<Rect>> {
             .map(|e| e.0)
             .collect();
         xs.sort_unstable();
-        for pair in xs.chunks_exact(2) {
+        for pair in xs.as_chunks::<2>().0 {
             if pair[0] == pair[1] {
                 continue;
             }

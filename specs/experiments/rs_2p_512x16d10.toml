@@ -1,0 +1,14 @@
+# Counterpart of the PDK's prebuilt RM_IHPSG13_2P_512x16_c2_bm_bist: 512 words of 16 bits, two read/write ports.
+# Words per row are our choice: 8 here (64 rows, 128 columns).
+# Drawn series (v8): four words per row, not eight; the outline is smaller with both ports
+# drawn (1024x32: 244,800 against 274,556 um2 with eight, the prebuilt 264,322; 1024x16
+# 131,360 against 139,690; 512x16 72,874 against 86,424; .work/debug/area2p, 2026-11-14).
+name = "rs_2p_512x16d10"
+product = "sram"
+pdk = "ihp-sg13g2"
+words = 512
+width = 16
+ports = "2rw"
+column_mux = 4
+write_mask = "bit"
+chip_enable = true

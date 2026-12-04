@@ -17,6 +17,7 @@ use rusteda_workspace::{
     Txn, Workspace, exit, hash,
 };
 use rustsram_cells::LeafLibrary;
+use rustsram_char::model::Characterisation;
 use rustsram_cli::flow::{self, Compiled};
 use rustsram_spec::{CheckRecord, CheckStatus, Manifest, MemorySpec};
 use rustsram_tech::Tech;
@@ -103,6 +104,68 @@ enum Command {
         /// Leave out the circuit simulation; its checks stay unverified.
         #[arg(long)]
         skip_simulation: bool,
+        /// Simulate the whole macro, whatever its size. Without this, an SRAM above about
+        /// 12,000 transistors is simulated on its critical path: the rows of the addressed
+        /// words and three bit slices, which the check states.
+        #[arg(long, conflicts_with = "critical_path")]
+        whole_macro: bool,
+        /// Simulate the critical path of an SRAM even if the macro is small.
+        #[arg(long)]
+        critical_path: bool,
+        /// Directory for the work files of the run (extracted netlists, waveforms: up to
+        /// gigabytes); default: the system's temporary directory. A subdirectory is created
+        /// in it and removed when the command ends.
+        #[arg(long)]
+        scratch: Option<PathBuf>,
+        /// Keep the work files after the command ends.
+        #[arg(long)]
+        keep_scratch: bool,
+    },
+    /// Characterise a compiled macro into Liberty views, one per corner with a timing view.
+    Characterize {
+        /// Workspace directory.
+        #[arg(short = 'w', long)]
+        workspace: PathBuf,
+        /// Revision the command starts from; must be HEAD.
+        #[arg(long)]
+        base_rev: String,
+        /// Macro name.
+        #[arg(long = "macro")]
+        name: String,
+        /// Root of the installed PDK; default: $RUSTSRAM_PDK_ROOT.
+        #[arg(long)]
+        pdk_root: Option<PathBuf>,
+        /// Corners simulated at a time.
+        #[arg(long, default_value_t = 3)]
+        threads: u32,
+        /// Clock period of the runs in picoseconds; default: the technology's value.
+        #[arg(long)]
+        period_ps: Option<f64>,
+        /// Wall-clock limit of one simulation run in seconds; default: derived from the
+        /// number of devices.
+        #[arg(long)]
+        simulation_timeout_s: Option<u64>,
+        /// Simulate the whole macro, whatever its size (see `verify`).
+        #[arg(long, conflicts_with = "critical_path")]
+        whole_macro: bool,
+        /// Simulate the critical path even if the macro is small.
+        #[arg(long)]
+        critical_path: bool,
+        /// Derive the minimum clock period from the recovery of one run instead of
+        /// simulating at shorter periods (seven runs less per corner, a longer period).
+        #[arg(long)]
+        no_period_scan: bool,
+        /// Periods of the scan simulated at a time per corner (the runs at a time are this
+        /// times `--threads`).
+        #[arg(long, default_value_t = 4)]
+        scan_parallel: usize,
+        /// Directory for the work files of the run; default: the system's temporary
+        /// directory.
+        #[arg(long)]
+        scratch: Option<PathBuf>,
+        /// Keep the work files after the command ends.
+        #[arg(long)]
+        keep_scratch: bool,
     },
     /// Show the macros of a revision and the state of their checks.
     Status {
@@ -150,6 +213,10 @@ fn views_table(name: &str) -> String {
 
 fn checks_table(name: &str) -> String {
     format!("checks-{name}")
+}
+
+fn liberty_table(name: &str) -> String {
+    format!("liberty-{name}")
 }
 
 fn manifest_table(name: &str) -> String {
@@ -346,16 +413,19 @@ fn read_manifest(revision: &Revision, name: &str) -> Result<Manifest> {
     Manifest::from_json(&text).map_err(Error::internal)
 }
 
-fn verify_in(
-    txn: &mut Txn,
-    name: &str,
-    pdk_root: &Path,
-    options: flow::VerifyOptions,
-    scratch: &Path,
-) -> Result<Manifest> {
+/// A macro of a revision as it was compiled: what it was compiled from, and the routed
+/// macro, which the workspace does not store. It is compiled again and must give the bytes
+/// of the stored views.
+struct Stored {
+    spec: MemorySpec,
+    tech: Tech,
+    cells: LeafLibrary,
+    compiled: Compiled,
+    views_dir: PathBuf,
+}
+
+fn stored_macro(base: &Revision, name: &str, pdk_root: &Path) -> Result<Stored> {
     let views = views_table(name);
-    let base = txn.base().clone();
-    let mut manifest = read_manifest(&base, name)?;
     let views_dir = base.table_path(&views)?;
     let read = |file: &str| -> Result<String> {
         String::from_utf8(base.read_table_file(&views, file)?)
@@ -367,8 +437,6 @@ fn verify_in(
         .map_err(|e| Error::internal(e.to_string()))?;
     let cells = LeafLibrary::load_stdcells(&tech, pdk_root)
         .map_err(|e| Error::input_rejected(e.to_string()))?;
-    // The controls are built from the routed macro, which the workspace does not store:
-    // compile again and insist on the same bytes.
     let compiled = flow::compile(&spec, &tech, &cells, pdk_root)
         .map_err(|e| Error::internal(e.to_string()))?;
     for (key, bytes) in &compiled.views {
@@ -381,10 +449,206 @@ fn verify_in(
             )));
         }
     }
+    Ok(Stored {
+        spec,
+        tech,
+        cells,
+        compiled,
+        views_dir,
+    })
+}
+
+/// The timing views of a macro in a revision; empty when it has not been characterised.
+fn read_liberty(revision: &Revision, name: &str) -> Result<Vec<Characterisation>> {
+    match revision.read_table_file(&liberty_table(name), flow::CHARACTERISATION_FILE) {
+        Ok(bytes) => {
+            let text = String::from_utf8(bytes)
+                .map_err(|_| Error::internal("the characterisation is not UTF-8"))?;
+            flow::stored_views(&text).map_err(Error::internal)
+        }
+        Err(Error::MissingTable { .. }) => Ok(Vec::new()),
+        Err(other) => Err(other),
+    }
+}
+
+fn characterize_in(
+    txn: &mut Txn,
+    name: &str,
+    pdk_root: &Path,
+    options: flow::CharacterizeOptions,
+    scratch: &Path,
+) -> Result<(Manifest, Vec<Characterisation>)> {
+    let views = views_table(name);
+    let base = txn.base().clone();
+    let mut manifest = read_manifest(&base, name)?;
+    let Stored {
+        spec,
+        tech,
+        cells,
+        compiled,
+        views_dir,
+    } = stored_macro(&base, name, pdk_root)?;
+    let done = flow::characterize(
+        &spec, &compiled, &tech, &cells, pdk_root, &views_dir, scratch, options,
+    )
+    .map_err(|e| match e {
+        flow::FlowError::Unsupported(m) => Error::input_rejected(m),
+        flow::FlowError::Failed(m) => Error::internal(m),
+    })?;
+    let table = liberty_table(name);
+    let dir = txn.staging_path(&table)?;
+    fs::create_dir(&dir).map_err(|e| Error::io(&dir, e))?;
+    for (file, bytes) in &done.files {
+        write(&dir.join(file), bytes)?;
+    }
+    let upstream = txn.upstream(&[&views])?;
+    txn.add_dir(&table, &table, upstream)?;
+    // The views are part of the macro: the manifest names them. Checks recorded before
+    // were made without them and no longer describe the macro.
+    manifest.views.retain(|key, _| !key.starts_with("liberty_"));
+    for view in &done.views {
+        let file = format!("{}.lib", view.library_name());
+        let bytes = &done.files[&file];
+        manifest.views.insert(
+            format!("liberty_{}", view.corner),
+            rustsram_spec::FileRecord {
+                path: file,
+                sha256: rustsram_tech::sha256_bytes(bytes),
+                bytes: bytes.len() as u64,
+            },
+        );
+    }
+    for check in manifest.checks.values_mut() {
+        *check = CheckRecord::unverified("not run since the timing views were written");
+    }
+    let upstream = txn.upstream(&[&views, &table])?;
+    txn.add_bytes(
+        &manifest_table(name),
+        &manifest_file(name),
+        manifest.to_json().as_bytes(),
+        upstream,
+    )?;
+    Ok((manifest, done.views))
+}
+
+fn characterize(
+    workspace: PathBuf,
+    base_rev: String,
+    name: String,
+    pdk: Option<PathBuf>,
+    options: flow::CharacterizeOptions,
+    scratch_root: Option<PathBuf>,
+    keep_scratch: bool,
+) -> Result<Outcome> {
+    let ws = Workspace::open(&workspace)?;
+    let inv = invocation("rustsram characterize");
+    let base = ws.resolve_base(&base_rev)?;
+    let pdk = pdk_root(pdk)?;
+    let mut txn = ws.begin(base, &inv)?;
+    let scratch = scratch_root
+        .unwrap_or_else(std::env::temp_dir)
+        .join(format!(
+            "rustsram-characterize-{}-{}",
+            std::process::id(),
+            name
+        ));
+    let result = characterize_in(&mut txn, &name, &pdk, options, &scratch);
+    if !keep_scratch {
+        let _ = fs::remove_dir_all(&scratch);
+    }
+    let (manifest, views) = match result {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = txn.reject(&e);
+            return Err(e);
+        }
+    };
+    txn.set_message(format!("characterize {name}"));
+    let done = txn.commit(JsonMap::new())?;
+    let mut envelope = Envelope::new("rustsram characterize");
+    envelope.workspace = Some(workspace.display().to_string());
+    envelope.base_rev = Some(done.base);
+    envelope.new_rev = Some(done.rev);
+    envelope.set("macro", &name)?;
+    // Per corner: the numbers a reader looks at first, in the units of the views.
+    let mut summary = BTreeMap::new();
+    for view in &views {
+        let mut entry: BTreeMap<String, f64> = BTreeMap::new();
+        for (clock, t) in &view.min_period_s {
+            entry.insert(format!("min_period_ns.{clock}"), t * 1e9);
+        }
+        for pin in &view.pins {
+            if let Some(arc) = pin.arcs.first() {
+                entry.insert(
+                    format!("clock_to_{}_ns_max", pin.name),
+                    arc.cell_rise.max().max(arc.cell_fall.max()) * 1e9,
+                );
+            }
+            if let Some(c) = &pin.constraint {
+                entry.insert(format!("setup_ns.{}", pin.name), c.setup_s * 1e9);
+                entry.insert(format!("hold_ns.{}", pin.name), c.hold_s * 1e9);
+            }
+        }
+        for e in &view.energy {
+            entry.insert(format!("energy_pj.{}", e.kind), e.joules * 1e12);
+        }
+        if let Some(w) = view.leakage_w {
+            entry.insert("leakage_uw".into(), w * 1e6);
+        }
+        summary.insert(view.corner.clone(), entry);
+    }
+    envelope.set("views", &summary)?;
+    let files: Vec<&String> = manifest
+        .views
+        .iter()
+        .filter(|(key, _)| key.starts_with("liberty_"))
+        .map(|(_, f)| &f.path)
+        .collect();
+    envelope.set("files", &files)?;
+    envelope.set_completeness(rusteda_workspace::RawJson::new(&BTreeMap::from([(
+        "checks",
+        "unverified: run rustsram verify",
+    )]))?)?;
+    envelope.diagnostics = done.warnings;
+    envelope.push_next_action(&[
+        TOOL,
+        "verify",
+        "-w",
+        &workspace.display().to_string(),
+        "--base-rev",
+        &done.rev.to_string(),
+        "--macro",
+        &name,
+    ]);
+    Ok(Outcome {
+        envelope,
+        code: exit::OK,
+    })
+}
+
+fn verify_in(
+    txn: &mut Txn,
+    name: &str,
+    pdk_root: &Path,
+    options: flow::VerifyOptions,
+    scratch: &Path,
+) -> Result<Manifest> {
+    let views = views_table(name);
+    let base = txn.base().clone();
+    let mut manifest = read_manifest(&base, name)?;
+    let liberty = read_liberty(&base, name)?;
+    let Stored {
+        spec,
+        tech,
+        cells,
+        compiled,
+        views_dir,
+    } = stored_macro(&base, name, pdk_root)?;
     let table = checks_table(name);
     let evidence = txn.staging_path(&table)?;
     let verified = flow::verify(
         &spec, &compiled, &tech, &cells, pdk_root, &views_dir, scratch, &evidence, options,
+        &liberty,
     )
     .map_err(|e| Error::internal(e.to_string()))?;
     write(
@@ -421,16 +685,21 @@ fn verify(
     name: String,
     pdk: Option<PathBuf>,
     options: flow::VerifyOptions,
+    scratch_root: Option<PathBuf>,
+    keep_scratch: bool,
 ) -> Result<Outcome> {
     let ws = Workspace::open(&workspace)?;
     let inv = invocation("rustsram verify");
     let base = ws.resolve_base(&base_rev)?;
     let pdk = pdk_root(pdk)?;
     let mut txn = ws.begin(base, &inv)?;
-    let scratch =
-        std::env::temp_dir().join(format!("rustsram-verify-{}-{}", std::process::id(), name));
+    let scratch = scratch_root
+        .unwrap_or_else(std::env::temp_dir)
+        .join(format!("rustsram-verify-{}-{}", std::process::id(), name));
     let result = verify_in(&mut txn, &name, &pdk, options, &scratch);
-    let _ = fs::remove_dir_all(&scratch);
+    if !keep_scratch {
+        let _ = fs::remove_dir_all(&scratch);
+    }
     let manifest = match result {
         Ok(m) => m,
         Err(e) => {
@@ -555,9 +824,17 @@ fn release(workspace: PathBuf, rev: String, name: String, out: PathBuf) -> Resul
     let mut written = Vec::new();
     for (table, into) in [
         (views_table(&name), None),
+        (liberty_table(&name), None),
         (checks_table(&name), Some("evidence")),
     ] {
-        for (file, _) in revision.table_files(&table)? {
+        let files = match revision.table_files(&table) {
+            Ok(files) => files,
+            // A macro without timing views is not released (its model agreement has no
+            // verdict), so a missing table can only be the one of the views here.
+            Err(Error::MissingTable { .. }) => continue,
+            Err(other) => return Err(other),
+        };
+        for (file, _) in files {
             let to = match into {
                 Some(sub) => out.join(sub).join(&file),
                 None => out.join(&file),
@@ -609,8 +886,17 @@ fn run(cli: Cli) -> (String, Result<Outcome>) {
             period_ps,
             mismatch_samples,
             skip_simulation,
+            whole_macro,
+            critical_path,
+            scratch,
+            keep_scratch,
         } => {
             let options = flow::VerifyOptions {
+                critical_path: match (whole_macro, critical_path) {
+                    (true, _) => Some(false),
+                    (_, true) => Some(true),
+                    _ => None,
+                },
                 threads,
                 cycles,
                 circuit: !skip_simulation,
@@ -622,7 +908,55 @@ fn run(cli: Cli) -> (String, Result<Outcome>) {
             };
             (
                 "rustsram verify".into(),
-                verify(workspace, base_rev, name, pdk_root, options),
+                verify(
+                    workspace,
+                    base_rev,
+                    name,
+                    pdk_root,
+                    options,
+                    scratch,
+                    keep_scratch,
+                ),
+            )
+        }
+        Command::Characterize {
+            workspace,
+            base_rev,
+            name,
+            pdk_root,
+            threads,
+            period_ps,
+            simulation_timeout_s,
+            whole_macro,
+            critical_path,
+            no_period_scan,
+            scan_parallel,
+            scratch,
+            keep_scratch,
+        } => {
+            let options = flow::CharacterizeOptions {
+                threads,
+                period_ps,
+                simulation_timeout_s,
+                period_scan: !no_period_scan,
+                scan_parallel: scan_parallel.max(1),
+                critical_path: match (whole_macro, critical_path) {
+                    (true, _) => Some(false),
+                    (_, true) => Some(true),
+                    _ => None,
+                },
+            };
+            (
+                "rustsram characterize".into(),
+                characterize(
+                    workspace,
+                    base_rev,
+                    name,
+                    pdk_root,
+                    options,
+                    scratch,
+                    keep_scratch,
+                ),
             )
         }
         Command::Status { workspace, rev } => ("rustsram status".into(), status(workspace, rev)),

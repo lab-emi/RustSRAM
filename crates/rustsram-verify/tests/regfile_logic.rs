@@ -2,6 +2,8 @@
 //! Gate-level simulation of generated register files against their behavioural models.
 //! Needs the installed PDK and Icarus Verilog:
 //! `RUSTSRAM_PDK_ROOT=... cargo test -p rustsram-verify --test regfile_logic -- --ignored`.
+//! `RUSTSRAM_TECH` names another built-in technology description than `ihp-sg13g2` (with
+//! the root of its PDK in `RUSTSRAM_PDK_ROOT`).
 
 use std::path::{Path, PathBuf};
 
@@ -11,9 +13,15 @@ use rustsram_spec::{CheckStatus, MemorySpec};
 use rustsram_tech::Tech;
 use rustsram_verify::logic;
 
+/// The technology the test runs on.
+fn pdk() -> String {
+    std::env::var("RUSTSRAM_TECH").unwrap_or_else(|_| "ihp-sg13g2".into())
+}
+
 fn spec(name: &str, words: u32, width: u32, ports: &str, extra: &str) -> MemorySpec {
+    let pdk = pdk();
     MemorySpec::from_toml(&format!(
-        "name = \"{name}\"\nproduct = \"regfile\"\npdk = \"ihp-sg13g2\"\nwords = {words}\nwidth = {width}\nports = \"{ports}\"\n{extra}"
+        "name = \"{name}\"\nproduct = \"regfile\"\npdk = \"{pdk}\"\nwords = {words}\nwidth = {width}\nports = \"{ports}\"\n{extra}"
     ))
     .unwrap()
 }
@@ -22,11 +30,15 @@ fn spec(name: &str, words: u32, width: u32, ports: &str, extra: &str) -> MemoryS
 #[ignore = "needs the installed PDK and iverilog"]
 fn generated_logic_matches_the_model() {
     let root = PathBuf::from(std::env::var("RUSTSRAM_PDK_ROOT").expect("RUSTSRAM_PDK_ROOT"));
-    let tech =
-        Tech::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tech/ihp-sg13g2.toml"))
-            .unwrap();
+    let tech = Tech::parse(
+        Tech::builtin(&pdk()).expect("a built-in technology description"),
+        Path::new("<built-in>"),
+    )
+    .unwrap();
     let cells = LeafLibrary::load_stdcells(&tech, &root).unwrap();
-    let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("regfile_logic");
+    let base = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("regfile_logic")
+        .join(pdk());
     let specs = [
         spec("rf_8x4_1r1w", 8, 4, "1r1w", ""),
         spec("rf_16x8_2r1w", 16, 8, "2r1w", ""),

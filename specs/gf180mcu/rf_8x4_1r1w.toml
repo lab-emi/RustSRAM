@@ -1,0 +1,8 @@
+# The smallest reference register file on GF180MCU: 8 words of 4 bits, one read and one
+# write port, from the 7-track 5 V cells.
+name = "rf_8x4_1r1w"
+product = "regfile"
+pdk = "gf180mcu-7t5v0"
+words = 8
+width = 4
+ports = "1r1w"

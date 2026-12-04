@@ -17,12 +17,12 @@
 use std::collections::BTreeMap;
 
 use rustsram_cells::{Cell, CellId, KitLibrary, LeafLibrary, Library};
-use rustsram_tech::{Dbu, Dir, GdsLayer, Point, Rect, Tech, Trans};
+use rustsram_tech::{Dbu, Dir, GdsLayer, Orient, Point, Rect, Tech, Trans};
 
 use crate::GenError;
 use crate::access::{Access, PinLayerIndex, instance_trans};
 use crate::netlist::{BlockKind, Design, NetId, PinHint, PortDir, PortKind};
-use crate::place::{Floorplan, place, place_sram};
+use crate::place::{ArrayPlace, Floorplan, Frame, PortShape, place, place_port, place_sram};
 use crate::regfile::{PlanColumn, Regfile};
 use crate::route::{NetRoute, NetTask, RouteGrid, RouteOptions, RouteStats, Router, Terminal};
 use crate::sram::Sram;
@@ -37,6 +37,14 @@ pub struct PhysicalOptions {
     /// Most routing layers above the pin layer that may be used when the nets do not fit
     /// in `route.layers`.
     pub max_layers: u32,
+    /// Rows added below the array of an SRAM beyond what its cells need. Raised, up to
+    /// `max_spread`, when the nets do not fit on `max_layers` layers either.
+    pub spread: u32,
+    /// Most rows `spread` may reach.
+    pub max_spread: u32,
+    /// Whether ways to reach a pin are removed before routing when their landing would
+    /// conflict with that of another pin. Set when a routing ends with such a conflict.
+    pub drop_landings: bool,
 }
 
 impl Default for PhysicalOptions {
@@ -45,6 +53,9 @@ impl Default for PhysicalOptions {
             route: RouteOptions::default(),
             stripe_pitch: 48,
             max_layers: 4,
+            spread: 0,
+            max_spread: 3,
+            drop_landings: false,
         }
     }
 }
@@ -107,6 +118,8 @@ pub struct Macro {
     pub cuts: Vec<Cut>,
     /// Router statistics.
     pub stats: RouteStats,
+    /// Other shapes of the top cell that are neither cells nor routing.
+    pub extra: Vec<(GdsLayer, Rect)>,
 }
 
 /// How shapes are drawn on one routing layer.
@@ -238,12 +251,320 @@ pub fn implement_sram(
     kit: &KitLibrary,
     opts: &PhysicalOptions,
 ) -> Result<Macro, GenError> {
-    escalate(tech, opts, |options| {
+    if kit.ports != sram.ports {
+        return Err(GenError::Cells(format!(
+            "{}: the memory has cells of {} port(s), the kit that was loaded of {}",
+            sram.design.name, sram.ports, kit.ports
+        )));
+    }
+    // A memory with two ports has never routed on three layers (the gates that hold the
+    // unselected columns crowd the rows below the array): it starts on four, which is
+    // where every one of them ended, and saves the attempt that fails.
+    let mut start = *opts;
+    if sram.ports == 2 {
+        start.route.layers = start.route.layers.max(4);
+    }
+    escalate(tech, &start, |options| {
+        if sram.ports == 2 {
+            return implement_two(&sram, tech, cells, kit, options);
+        }
         let mut sram = sram.clone();
-        let fp = place_sram(&mut sram, tech, cells)?;
+        let fp = place_sram(&mut sram, tech, cells, options.spread)?;
         build(sram.design, fp, tech, cells, Some(kit), options)
     })
 }
+
+/// The macro of an SRAM with two ports. The logic of each port is placed and routed as
+/// that of a one-port memory, below and left of the array as the port sees it; the second
+/// port's is then turned by 180 degrees with its view of the array, so that it stands
+/// above and right of the same array. The two never share a track: each ends below the
+/// top of the array in its own frame, where the other begins.
+fn implement_two(
+    sram: &Sram,
+    tech: &Tech,
+    cells: &LeafLibrary,
+    kit: &KitLibrary,
+    options: &PhysicalOptions,
+) -> Result<Macro, GenError> {
+    let (px, py) = (tech.grid.pitch_x, tech.grid.pitch_y);
+    let described = tech.bitcell_kit_2p.as_ref().ok_or_else(|| {
+        GenError::Tech(format!(
+            "{}: no two-port bitcell kit is described",
+            tech.name
+        ))
+    })?;
+    let whole = described
+        .geometry(sram.rows, sram.array_columns())
+        .map_err(|e| GenError::Tech(e.to_string()))?;
+    let shape = PortShape {
+        width: sram.width,
+        mux: sram.mux,
+        columns: sram.columns,
+        reference_columns: sram.reference_columns,
+    };
+    let view = |port: usize| {
+        whole
+            .for_port(port)
+            .map_err(|e| GenError::Tech(e.to_string()))
+    };
+    let origin = |fp: &Floorplan| {
+        fp.array
+            .as_ref()
+            .map(|a| a.origin)
+            .ok_or_else(|| GenError::Internal("a port without an array".into()))
+    };
+    let mut first = sram.port_design(0)?;
+    let fp = place_port(
+        &mut first,
+        shape,
+        described,
+        view(0)?,
+        Frame::Shared { align_x: None },
+        options.spread,
+        tech,
+        cells,
+    )?;
+    let a = build(first, fp, tech, cells, None, options)?;
+    let oa = origin(&a.floorplan)?;
+    let mut second = sram.port_design(1)?;
+    let fp = place_port(
+        &mut second,
+        shape,
+        described,
+        view(1)?,
+        Frame::Shared {
+            align_x: Some((-oa.x).rem_euclid(px)),
+        },
+        options.spread,
+        tech,
+        cells,
+    )?;
+    let b = build(second, fp, tech, cells, None, options)?;
+    let ob = origin(&b.floorplan)?;
+
+    // A point `u` of the second frame is at `oa + ob - u` in the first. Both move right and
+    // up by whole tracks if the second reaches beyond the origin of the first.
+    let (sx, sy) = (oa.x + ob.x, oa.y + ob.y);
+    let dx = round_up((b.floorplan.width - sx).max(0), px);
+    let dy = round_up((b.floorplan.height - sy).max(0), py);
+    let keep = Trans::shift(dx, dy);
+    let turn = Trans::new(Orient::S, sx + dx, sy + dy);
+    let width = (a.floorplan.width + dx).max(sx + dx);
+    let height = (a.floorplan.height + dy).max(sy + dy);
+
+    // ---- the whole design, with the positions and the fillers of both parts ---------------
+    let mut design = sram.design.clone();
+    let by_name: BTreeMap<String, usize> = design
+        .insts
+        .iter()
+        .enumerate()
+        .map(|(i, inst)| (inst.name.clone(), i))
+        .collect();
+    let mut fillers = 0;
+    for (part, trans, tag) in [(&a, &keep, "a"), (&b, &turn, "b")] {
+        for inst in &part.design.insts {
+            let leaf = cells
+                .get(&inst.cell)
+                .map_err(|e| GenError::Cells(e.to_string()))?;
+            let loc = inst
+                .loc
+                .ok_or_else(|| GenError::Internal(format!("{} is not placed", inst.name)))?;
+            let at = trans.rect(&Rect::new(
+                loc.x,
+                loc.y,
+                loc.x + leaf.width,
+                loc.y + leaf.height,
+            ));
+            let orient = match (trans.orient, loc.orient) {
+                (Orient::N, o) => o,
+                (_, Orient::N) => Orient::S,
+                (_, Orient::FS) => Orient::FN,
+                (_, o) => {
+                    return Err(GenError::Internal(format!(
+                        "{}: orientation {o:?} is not a row orientation",
+                        inst.name
+                    )));
+                }
+            };
+            let loc = Some(crate::netlist::Loc {
+                x: at.x0,
+                y: at.y0,
+                orient,
+            });
+            match by_name.get(&inst.name) {
+                Some(&i) => design.insts[i].loc = loc,
+                None if inst.pins.is_empty() => {
+                    let mut filler = inst.clone();
+                    filler.name = format!("{tag}_{}", inst.name);
+                    filler.loc = loc;
+                    design.insts.push(filler);
+                    fillers += 1;
+                }
+                None => {
+                    return Err(GenError::Internal(format!(
+                        "{}: in a port but not in the memory",
+                        inst.name
+                    )));
+                }
+            }
+        }
+    }
+    if let Some(unplaced) = design.insts.iter().find(|i| i.loc.is_none()) {
+        return Err(GenError::Internal(format!(
+            "{} belongs to no port",
+            unplaced.name
+        )));
+    }
+
+    // ---- routing, pins and other shapes ----------------------------------------------------
+    let mut wires = Vec::with_capacity(a.wires.len() + b.wires.len());
+    let mut cuts = Vec::with_capacity(a.cuts.len() + b.cuts.len());
+    let mut extra = Vec::new();
+    for (part, trans) in [(&a, &keep), (&b, &turn)] {
+        wires.extend(part.wires.iter().map(|w| Wire {
+            rect: trans.rect(&w.rect),
+            ..*w
+        }));
+        cuts.extend(part.cuts.iter().map(|c| Cut {
+            rect: trans.rect(&c.rect),
+            ..*c
+        }));
+        extra.extend(part.extra.iter().map(|(l, r)| (*l, trans.rect(r))));
+    }
+    let mut pins: Vec<MacroPin> = Vec::new();
+    for port in &design.ports {
+        let mut pin: Option<MacroPin> = None;
+        for (part, trans) in [(&a, &keep), (&b, &turn)] {
+            for found in part.pins.iter().filter(|p| p.name == port.name) {
+                let rects = found.rects.iter().map(|r| trans.rect(r));
+                match pin.as_mut() {
+                    Some(pin) if pin.layer == found.layer => pin.rects.extend(rects),
+                    Some(_) => {
+                        return Err(GenError::Internal(format!(
+                            "pin {} is on two layers",
+                            port.name
+                        )));
+                    }
+                    None => {
+                        pin = Some(MacroPin {
+                            rects: rects.collect(),
+                            ..found.clone()
+                        });
+                    }
+                }
+            }
+        }
+        if let Some(pin) = pin {
+            pins.push(pin);
+        }
+    }
+    let floorplan = Floorplan {
+        width,
+        height,
+        origin_x: a.floorplan.origin_x + dx,
+        origin_y: a.floorplan.origin_y + dy,
+        fillers,
+        array: Some(ArrayPlace {
+            origin: Point::new(oa.x + dx, oa.y + dy),
+            geometry: whole,
+            ports: 2,
+            draw: true,
+        }),
+        ..a.floorplan.clone()
+    };
+    let stats = RouteStats {
+        nets: a.stats.nets + b.stats.nets,
+        iterations: a.stats.iterations.max(b.stats.iterations),
+        expansions: a.stats.expansions + b.stats.expansions,
+        nodes: a.stats.nodes + b.stats.nodes,
+        vias: a.stats.vias + b.stats.vias,
+        layers: a.stats.layers.max(b.stats.layers),
+    };
+    let parts = [(&a.design, keep), (&b.design, turn)];
+    let (layout, top) = draw(
+        &design,
+        &parts,
+        &floorplan,
+        tech,
+        cells,
+        Some(kit),
+        &wires,
+        &cuts,
+        &pins,
+        &extra,
+    )?;
+    Ok(Macro {
+        name: design.name.clone(),
+        design,
+        floorplan,
+        layout,
+        top,
+        pins,
+        wires,
+        cuts,
+        stats,
+        extra,
+    })
+}
+
+/// The dummy gate shapes of [`rustsram_tech::PolyFill`] inside `outline` and away from
+/// `blocked`: bands of the fill's height from the bottom, `space` apart; in each band the
+/// intervals no grown obstacle covers, filled from the left with shapes of up to the
+/// widest width. Every edge is on the manufacturing grid.
+pub fn poly_fill(
+    fill: &rustsram_tech::PolyFill,
+    outline: Rect,
+    blocked: &[Rect],
+    grid: Dbu,
+) -> Vec<Rect> {
+    let inner = outline.grown(-fill.keepout);
+    let mut out = Vec::new();
+    if inner.width() < fill.min_width || inner.height() < fill.height {
+        return out;
+    }
+    let grown: Vec<Rect> = blocked.iter().map(|b| b.grown(fill.keepout)).collect();
+    let down = |v: Dbu| v.div_euclid(grid) * grid;
+    let mut y = round_up(inner.y0, grid);
+    while y + fill.height <= inner.y1 {
+        let (y0, y1) = (y, y + fill.height);
+        let mut taken: Vec<(Dbu, Dbu)> = grown
+            .iter()
+            .filter(|g| g.y0 < y1 && y0 < g.y1)
+            .map(|g| (g.x0, g.x1))
+            .collect();
+        taken.sort_unstable();
+        let mut free: Vec<(Dbu, Dbu)> = Vec::new();
+        let mut x = inner.x0;
+        for (a, b) in taken {
+            if a > x {
+                free.push((x, a.min(inner.x1)));
+            }
+            x = x.max(b);
+            if x >= inner.x1 {
+                break;
+            }
+        }
+        if x < inner.x1 {
+            free.push((x, inner.x1));
+        }
+        for (a, b) in free {
+            let mut x0 = round_up(a, grid);
+            while b - x0 >= fill.min_width {
+                let w = down((b - x0).min(fill.max_width));
+                if w < fill.min_width {
+                    break;
+                }
+                out.push(Rect::new(x0, y0, x0 + w, y1));
+                x0 = round_up(x0 + w + fill.space, grid);
+            }
+        }
+        y = round_up(y1 + fill.space, grid);
+    }
+    out
+}
+
+/// How the error of two landings that came too close begins.
+const LANDING_CONFLICT: &str = "pin landings";
 
 fn escalate(
     tech: &Tech,
@@ -255,9 +576,30 @@ fn escalate(
         .max(opts.route.layers)
         .min(tech.routing.len().saturating_sub(1) as u32);
     let mut options = *opts;
+    let mut routing: Option<GenError> = None;
     loop {
         match attempt(&options) {
-            Err(GenError::Route(_)) if options.route.layers < most => options.route.layers += 1,
+            // Two landings on the pin layer came too close: more layers do not help, one
+            // of the two pins has to be reached another way.
+            Err(GenError::Route(m))
+                if m.starts_with(LANDING_CONFLICT) && !options.drop_landings =>
+            {
+                options.drop_landings = true;
+            }
+            Err(e @ GenError::Route(_)) if options.route.layers < most => {
+                routing = Some(e);
+                options.route.layers += 1;
+            }
+            // Every layer is in use: spread the cells below an array over one row more.
+            Err(e @ GenError::Route(_)) if options.spread < options.max_spread => {
+                routing = Some(e);
+                options.spread += 1;
+            }
+            // The technology does not allow what the last step tried (a layer whose rules
+            // the drawing cannot meet): the routing error before it is the one to report.
+            Err(GenError::Tech(tech_error)) => {
+                return Err(routing.take().unwrap_or(GenError::Tech(tech_error)));
+            }
             other => return other,
         }
     }
@@ -283,6 +625,8 @@ struct Adapter {
     nodes: [(u32, u32, u32); 2],
     /// Shapes as `(index of the routing layer in the technology, rectangle)`.
     shapes: Vec<(usize, Rect)>,
+    /// Cuts between the pin layer and the layer above it.
+    cuts: Vec<Rect>,
 }
 
 fn build(
@@ -349,10 +693,11 @@ fn build(
     // First closed row of each layer and first closed column, when there is an array.
     let mut closed: Option<(Vec<u32>, Vec<u32>)> = None;
     if let Some(array) = &fp.array {
-        let kit = tech
-            .bitcell_kit
-            .as_ref()
-            .ok_or_else(|| GenError::Tech("an array without a bitcell kit".into()))?;
+        let kit = match array.ports {
+            2 => tech.bitcell_kit_2p.as_ref(),
+            _ => tech.bitcell_kit.as_ref(),
+        }
+        .ok_or_else(|| GenError::Tech("an array without a bitcell kit".into()))?;
         let index_of = |name: &str| {
             tech.routing_layer(name).map(|(i, _)| i).ok_or_else(|| {
                 GenError::Tech(format!("bitcell kit: {name} is not a routing layer"))
@@ -407,6 +752,7 @@ fn build(
                 adapters.push(Adapter {
                     net: net_of(format!("{name}_{c}"))?,
                     nodes: [(0, ix, iy_bl), (0, ix, iy_bl - 1)],
+                    cuts: Vec::new(),
                     shapes: vec![
                         (1, Rect::new(x - hw, y_bl - hw, x + hw, end + 2 * hw)),
                         (
@@ -424,10 +770,31 @@ fn build(
         let left = ax + g.outline.x0;
         let ix_wl = (left - l_wl.space - 10 - 2 * hw - px / 2).div_euclid(px) as u32;
         let (xa, xj) = (ix_wl as Dbu * px, ix_wl as Dbu * px + px / 2);
-        let mut last_track = None;
-        for (r, wl) in g.wordlines.iter().enumerate() {
-            let y = ay + wl;
-            let iy = ((y + py / 2).div_euclid(py)) as u32;
+        // From the lowest line up. Lines closer than two tracks come in pairs (cells with
+        // two ports have the lines of one port of two rows side by side): the lower of a
+        // pair moves down to its track and the upper up, so that their bars part and
+        // keep the distance the lines have in the kit.
+        let mut order: Vec<usize> = (0..g.wordlines.len()).collect();
+        order.sort_by_key(|r| g.wordlines[*r]);
+        let ys: Vec<Dbu> = order.iter().map(|r| ay + g.wordlines[*r]).collect();
+        let mut last_track: Option<u32> = None;
+        for (k, &r) in order.iter().enumerate() {
+            let y = ys[k];
+            let below = k > 0 && y - ys[k - 1] < 2 * py;
+            let above = k + 1 < ys.len() && ys[k + 1] - y < 2 * py;
+            let iy = match (below, above) {
+                (false, false) => (y + py / 2).div_euclid(py) as u32,
+                (false, true) => y.div_euclid(py) as u32,
+                (true, false) => {
+                    let up = (y + py - 1).div_euclid(py) as u32;
+                    up.max(last_track.map_or(0, |last| last + 2))
+                }
+                (true, true) => {
+                    return Err(GenError::Tech(
+                        "three word lines of the kit within two tracks".into(),
+                    ));
+                }
+            };
             let yt = iy as Dbu * py;
             if last_track.is_some_and(|last: u32| iy < last + 2) {
                 return Err(GenError::Tech(
@@ -438,6 +805,7 @@ fn build(
             adapters.push(Adapter {
                 net: net_of(format!("WL_{r}"))?,
                 nodes: [(1, ix_wl, iy), (1, ix_wl - 1, iy)],
+                cuts: Vec::new(),
                 shapes: vec![
                     (2, Rect::new(xa - hw, yt - hw, xj + hw, yt + hw)),
                     (
@@ -608,6 +976,10 @@ fn build(
         }
     }
     let mut tasks: Vec<NetTask> = Vec::new();
+    // Pins between two tracks, reached before routing.
+    let mut bridges: Vec<Adapter> = Vec::new();
+    let mut demand: BTreeMap<(u32, u32), u32> = BTreeMap::new();
+    let mut demand_known = false;
     for (net, pins) in net_pins.iter().enumerate() {
         let net = net as u32;
         if net == design.vdd.0 || net == design.vss.0 {
@@ -643,9 +1015,93 @@ fn build(
             let lef_pin = leaf
                 .pin_index(name)
                 .ok_or_else(|| GenError::Cells(format!("{}: no pin {name}", i.cell)))?;
+            let mut candidates = index.accesses(inst.0, lef_pin as u32);
+            if candidates.is_empty() && !demand_known {
+                // How many pins have a way at each node of the first layer: what a bridge
+                // there would cost the others.
+                demand_known = true;
+                for (id, placed) in design.insts.iter().enumerate() {
+                    let Ok(abstract_) = cells.get(&placed.cell) else {
+                        continue;
+                    };
+                    for (pin_name, _) in &placed.pins {
+                        let Some(k) = abstract_.pin_index(pin_name) else {
+                            continue;
+                        };
+                        let mut nodes: Vec<(u32, u32)> = index
+                            .accesses(id as u32, k as u32)
+                            .iter()
+                            .map(|a| (a.ix, a.iy))
+                            .collect();
+                        nodes.sort_unstable();
+                        nodes.dedup();
+                        for node in nodes {
+                            *demand.entry(node).or_insert(0) += 1;
+                        }
+                    }
+                }
+            }
+            if candidates.is_empty() {
+                // A pin between two tracks: the net takes the node of each at one height,
+                // a bar of the layer above joins the two over the pin, and the pin is
+                // reached from the left node with a cut half a pitch to its right, under
+                // the bar. Of the places whose two nodes are free, the one that other
+                // pins want least is taken, before any routing (the two nodes and their
+                // neighbours along the tracks are lost to every other net); the router
+                // then sees a pin with one way to it. (The two nodes are not given to the
+                // router as connected already: a net may have several such pins, and it
+                // would take them for one piece.)
+                let hw = draws[0].half_width;
+                let wanted = |ix: u32, iy: u32| -> u32 {
+                    let mut n = 0;
+                    for x in [ix, ix + 1] {
+                        for y in [iy.wrapping_sub(1), iy, iy + 1] {
+                            n += demand.get(&(x, y)).copied().unwrap_or(0);
+                        }
+                    }
+                    n
+                };
+                let place = index
+                    .bridges(inst.0, lef_pin as u32)
+                    .into_iter()
+                    .filter(|&(ix, iy, _)| {
+                        ix + 1 < grid.nx
+                            && router.open_to(0, ix, iy, net)
+                            && router.open_to(0, ix + 1, iy, net)
+                    })
+                    .min_by_key(|&(ix, iy, _)| wanted(ix, iy));
+                if let Some((ix, iy, at)) = place {
+                    let nodes = [(0, ix, iy), (0, ix + 1, iy)];
+                    for (layer, x, y) in nodes {
+                        router.claim(layer, x, y, net)?;
+                    }
+                    bridges.push(Adapter {
+                        net,
+                        nodes,
+                        shapes: vec![(
+                            1,
+                            Rect::new(
+                                ix as Dbu * px - hw,
+                                at.y - hw,
+                                (ix + 1) as Dbu * px + hw,
+                                at.y + hw,
+                            ),
+                        )],
+                        cuts: Vec::new(),
+                    });
+                    candidates.push(Access {
+                        ix,
+                        iy,
+                        patch: None,
+                        dx: at.x - ix as Dbu * px,
+                        dy: 0,
+                        cost: 0.25,
+                    });
+                }
+            }
             terminals.push(Terminal {
                 name: format!("{}/{name}", i.name),
-                candidates: index.accesses(inst.0, lef_pin as u32),
+                candidates,
             });
         }
         tasks.push(NetTask {
@@ -655,14 +1111,34 @@ fn build(
             fixed,
         });
     }
+    let access_via = tech
+        .via_above(0)
+        .ok_or_else(|| GenError::Tech("no cut above the pin layer".into()))?;
+    if opts.drop_landings {
+        drop_conflicting_landings(&mut tasks, tech.routing[0].space);
+    }
+    // Where the description lets a cut slide farther along its track than a pad reaches,
+    // two landings of the layer above may slide towards each other: of such a pair one
+    // way is removed before routing.
+    let slid = |a: &Access| -> Option<Rect> {
+        (a.dy != 0 && a.dx == 0).then(|| {
+            let h = access_via.size / 2;
+            Rect::centered(
+                a.ix as Dbu * px,
+                a.iy as Dbu * py + a.dy,
+                h + access_via.enc_above,
+                h + access_via.endcap_above,
+            )
+        })
+    };
+    if tech.grid.cut_slide.is_some() {
+        drop_conflicting(&mut tasks, tech.routing[1].space, slid);
+    }
     let (mut routes, stats) = router.route(&tasks)?;
     routes.extend(supply);
 
     // ---- shapes -------------------------------------------------------------------------------
     let pin_layer = &tech.routing[0];
-    let access_via = tech
-        .via_above(0)
-        .ok_or_else(|| GenError::Tech("no cut above the pin layer".into()))?;
     let via_index = |below: usize| -> Result<usize, GenError> {
         let name = &tech.routing[below].name;
         tech.vias
@@ -782,13 +1258,45 @@ fn build(
             }
         }
     }
-    for adapter in &adapters {
+    for adapter in adapters.iter().chain(&bridges) {
         for &(layer, rect) in &adapter.shapes {
             wires.push(Wire {
                 layer,
                 rect,
                 net: NetId(adapter.net),
             });
+        }
+        for &rect in &adapter.cuts {
+            cuts.push(Cut {
+                via: via_index(0)?,
+                rect,
+                net: NetId(adapter.net),
+            });
+        }
+    }
+    // Landings over cuts that slid along their track must keep the spacing of their layer
+    // to each other (to everything else they keep it by the rule of one free node).
+    if tech.grid.cut_slide.is_some() {
+        let mut over: Vec<(Rect, u32)> = Vec::new();
+        for r in &routes {
+            for a in &r.access {
+                if let Some(rect) = slid(a) {
+                    over.push((rect, r.net));
+                }
+            }
+        }
+        over.sort_by_key(|l| (l.0.x0, l.0.y0));
+        let space = tech.routing[1].space;
+        let limit = space as i128 * space as i128;
+        for (k, a) in over.iter().enumerate() {
+            for b in over[k + 1..].iter().take_while(|b| b.0.x0 - a.0.x1 < space) {
+                if a.1 != b.1 && a.0.dist2(&b.0) < limit {
+                    return Err(GenError::Route(format!(
+                        "the landings over the cuts of {} and {} are closer than the spacing of {}",
+                        design.nets[a.1 as usize], design.nets[b.1 as usize], tech.routing[1].name
+                    )));
+                }
+            }
         }
     }
     // Landings added for different pins of one net must not leave a notch between them.
@@ -802,7 +1310,7 @@ fn build(
         {
             if !a.rect.touches(&b.rect) && a.rect.dist2(&b.rect) < limit {
                 return Err(GenError::Route(format!(
-                    "pin landings of {} and {} are closer than the spacing of {}",
+                    "{LANDING_CONFLICT} of {} and {} are closer than the spacing of {}",
                     design.nets[a.net.0 as usize], design.nets[b.net.0 as usize], pin_layer.name
                 )));
             }
@@ -855,26 +1363,157 @@ fn build(
     }
 
     // ---- layout -----------------------------------------------------------------------------------
+    // Where the rows left of an array end over the longer last row below it.
+    let mut extra: Vec<(GdsLayer, Rect)> = Vec::new();
+    if let (Some(_), Some((layer, cap))) = (&fp.array, &tech.stdcells.well_cap) {
+        let last = fp.bottom_rows.saturating_sub(1);
+        if fp.bottom_rows > 0
+            && fp.upper_sites < fp.sites
+            && Floorplan::row_orient(last) == rustsram_tech::Orient::N
+        {
+            let y = fp.origin_y + fp.bottom_rows as Dbu * tech.stdcells.row_height;
+            let x0 = fp.origin_x + (fp.upper_sites.saturating_sub(1)) as Dbu * px;
+            extra.push((
+                tech.drawing(layer),
+                Rect::new(x0, y, fp.origin_x + fp.sites as Dbu * px, y + cap),
+            ));
+        }
+    }
+    let (layout, top) = draw(
+        &design,
+        &[(&design, Trans::shift(0, 0))],
+        &fp,
+        tech,
+        cells,
+        kit,
+        &wires,
+        &cuts,
+        &pins,
+        &extra,
+    )?;
+
+    Ok(Macro {
+        name: design.name.clone(),
+        design,
+        floorplan: fp,
+        layout,
+        top,
+        pins,
+        wires,
+        cuts,
+        stats,
+        extra,
+    })
+}
+
+/// Removes ways to reach a pin whose landing on the pin layer would come closer than the
+/// layer's spacing to the landing of another pin without touching it. The router chooses
+/// one way per pin and does not look at the landings of other pins; of two that cannot
+/// both be drawn, the pin with more ways left gives its one up (the later pin on a tie),
+/// and a pin never gives up its last way: the check after routing still reports that
+/// case.
+fn drop_conflicting_landings(tasks: &mut [NetTask], space: Dbu) {
+    drop_conflicting(tasks, space, |access| access.patch);
+}
+
+/// [`drop_conflicting_landings`] for any shape that a way to a pin adds: `shape` gives it,
+/// or `None` for a way that adds none.
+fn drop_conflicting(tasks: &mut [NetTask], space: Dbu, shape: impl Fn(&Access) -> Option<Rect>) {
+    // (landing, task, terminal, candidate)
+    let mut landings: Vec<(Rect, usize, usize, usize)> = Vec::new();
+    for (t, task) in tasks.iter().enumerate() {
+        for (k, terminal) in task.terminals.iter().enumerate() {
+            for (c, access) in terminal.candidates.iter().enumerate() {
+                if let Some(patch) = shape(access) {
+                    landings.push((patch, t, k, c));
+                }
+            }
+        }
+    }
+    landings.sort_by_key(|l| (l.0.x0, l.0.y0));
+    let limit = space as i128 * space as i128;
+    let mut left: Vec<Vec<usize>> = tasks
+        .iter()
+        .map(|task| task.terminals.iter().map(|t| t.candidates.len()).collect())
+        .collect();
+    let mut dropped: Vec<(usize, usize, usize)> = Vec::new();
+    for (i, a) in landings.iter().enumerate() {
+        if dropped.contains(&(a.1, a.2, a.3)) {
+            continue;
+        }
+        for b in landings[i + 1..]
+            .iter()
+            .take_while(|b| b.0.x0 - a.0.x1 < space)
+        {
+            if (a.1, a.2) == (b.1, b.2)
+                || dropped.contains(&(b.1, b.2, b.3))
+                || a.0.touches(&b.0)
+                || a.0.dist2(&b.0) >= limit
+            {
+                continue;
+            }
+            let (na, nb) = (left[a.1][a.2], left[b.1][b.2]);
+            let loser = if na > nb && na > 1 {
+                a
+            } else if nb > 1 {
+                b
+            } else if na > 1 {
+                a
+            } else {
+                continue;
+            };
+            left[loser.1][loser.2] -= 1;
+            dropped.push((loser.1, loser.2, loser.3));
+            if std::ptr::eq(loser, a) {
+                break;
+            }
+        }
+    }
+    // Highest candidate index first, so that the indices of the others stay valid.
+    dropped.sort_unstable_by(|x, y| y.cmp(x));
+    for (t, k, c) in dropped {
+        tasks[t].terminals[k].candidates.remove(c);
+    }
+}
+
+/// Draws the top cell of a macro: the cells of every part of `design` under the
+/// transformation of the part, the array if the floorplan says it is drawn here, the
+/// routing, the pins and the outline.
+#[allow(clippy::too_many_arguments)]
+fn draw(
+    design: &Design,
+    parts: &[(&Design, Trans)],
+    fp: &Floorplan,
+    tech: &Tech,
+    cells: &LeafLibrary,
+    kit: Option<&KitLibrary>,
+    wires: &[Wire],
+    cuts: &[Cut],
+    pins: &[MacroPin],
+    extra: &[(GdsLayer, Rect)],
+) -> Result<(Library, CellId), GenError> {
     let mut layout = Library::new(design.name.clone());
     let mut top = Cell::new(design.name.clone());
     let mut imported: BTreeMap<&str, CellId> = BTreeMap::new();
-    for inst in &design.insts {
-        let id = match imported.get(inst.cell.as_str()) {
-            Some(&id) => id,
-            None => {
-                let id = layout
-                    .import(&cells.layout, &inst.cell)
-                    .ok_or_else(|| GenError::Cells(format!("{}: no layout", inst.cell)))?;
-                imported.insert(&inst.cell, id);
-                id
-            }
-        };
-        let leaf = cells
-            .get(&inst.cell)
-            .map_err(|e| GenError::Cells(e.to_string()))?;
-        top.place(id, instance_trans(inst, leaf.height)?);
+    for (part, trans) in parts {
+        for inst in &part.insts {
+            let id = match imported.get(inst.cell.as_str()) {
+                Some(&id) => id,
+                None => {
+                    let id = layout
+                        .import(&cells.layout, &inst.cell)
+                        .ok_or_else(|| GenError::Cells(format!("{}: no layout", inst.cell)))?;
+                    imported.insert(&inst.cell, id);
+                    id
+                }
+            };
+            let leaf = cells
+                .get(&inst.cell)
+                .map_err(|e| GenError::Cells(e.to_string()))?;
+            top.place(id, trans.then(&instance_trans(inst, leaf.height)?));
+        }
     }
-    if let Some(array) = &fp.array {
+    if let Some(array) = fp.array.as_ref().filter(|a| a.draw) {
         let kit = kit.ok_or_else(|| {
             GenError::Cells("the layout of the bitcell kit is needed for an array".into())
         })?;
@@ -901,25 +1540,33 @@ fn build(
             .map_err(|e| GenError::Cells(e.to_string()))?;
         top.place(id, Trans::shift(array.origin.x, array.origin.y));
     }
-    // Where the rows left of an array end over the longer last row below it.
-    if let (Some(_), Some((layer, cap))) = (&fp.array, &tech.stdcells.well_cap) {
-        let last = fp.bottom_rows.saturating_sub(1);
-        if fp.bottom_rows > 0
-            && fp.upper_sites < fp.sites
-            && Floorplan::row_orient(last) == rustsram_tech::Orient::N
-        {
-            let y = fp.origin_y + fp.bottom_rows as Dbu * tech.stdcells.row_height;
-            let x0 = fp.origin_x + (fp.upper_sites.saturating_sub(1)) as Dbu * px;
-            top.rect(
-                tech.drawing(layer),
-                Rect::new(x0, y, fp.origin_x + fp.sites as Dbu * px, y + cap),
-            );
+    if let Some(fill) = &tech.poly_fill {
+        // Every placement is single here; its whole extent (all layers) blocks the fill, and
+        // so do the other shapes of the top cell that are not routing (wells).
+        let mut blocked: Vec<Rect> = Vec::with_capacity(top.insts.len() + extra.len());
+        for inst in &top.insts {
+            if inst.array.is_some() {
+                return Err(GenError::Internal(
+                    "an arrayed placement in the top cell".into(),
+                ));
+            }
+            if let Some(b) = layout.bbox(inst.cell, 16) {
+                blocked.push(inst.trans.rect(&b));
+            }
+        }
+        blocked.extend(extra.iter().map(|(_, r)| *r));
+        let outline = Rect::new(0, 0, fp.width, fp.height);
+        for r in poly_fill(fill, outline, &blocked, tech.manufacturing_grid) {
+            top.rect(fill.layer, r);
         }
     }
-    for w in &wires {
+    for (layer, rect) in extra {
+        top.rect(*layer, *rect);
+    }
+    for w in wires {
         top.rect(tech.drawing(&tech.routing[w.layer].name), w.rect);
     }
-    for c in &cuts {
+    for c in cuts {
         top.rect(tech.drawing(&tech.vias[c.via].name), c.rect);
     }
     let purposes = |layer: &str| -> Result<(GdsLayer, GdsLayer), GenError> {
@@ -932,7 +1579,7 @@ fn build(
             _ => Err(GenError::Tech(format!("{layer}: no pin or text purpose"))),
         }
     };
-    for pin in &pins {
+    for pin in pins {
         let (pin_purpose, text) = purposes(&pin.layer)?;
         for r in &pin.rects {
             top.rect(pin_purpose, *r);
@@ -942,16 +1589,43 @@ fn build(
     }
     top.rect(tech.boundary_layer, Rect::new(0, 0, fp.width, fp.height));
     let top = layout.add(top);
+    Ok((layout, top))
+}
 
-    Ok(Macro {
-        name: design.name.clone(),
-        design,
-        floorplan: fp,
-        layout,
-        top,
-        pins,
-        wires,
-        cuts,
-        stats,
-    })
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn poly_fill_keeps_away_from_cells_and_the_outline() {
+        let fill = rustsram_tech::PolyFill {
+            layer: rustsram_tech::GdsLayer(5, 22),
+            height: 1400,
+            max_width: 5000,
+            min_width: 700,
+            space: 1000,
+            keepout: 1200,
+        };
+        let outline = Rect::new(0, 0, 20_000, 10_000);
+        let cell = Rect::new(8_000, 0, 12_000, 10_000);
+        let shapes = poly_fill(&fill, outline, &[cell], 5);
+        assert!(!shapes.is_empty());
+        for (i, r) in shapes.iter().enumerate() {
+            assert!(outline.grown(-fill.keepout).contains(r), "{r:?}");
+            assert!(!r.overlaps(&cell.grown(fill.keepout)), "{r:?}");
+            assert!(r.width() >= fill.min_width && r.width() <= fill.max_width);
+            assert_eq!(r.height(), fill.height);
+            for o in &shapes[i + 1..] {
+                assert!(!r.grown(fill.space - 1).overlaps(o), "{r:?} {o:?}");
+            }
+            for v in [r.x0, r.y0, r.x1, r.y1] {
+                assert_eq!(v % 5, 0);
+            }
+        }
+        // Left of the cell, 1.2 to 6.8 um: one shape of 5 um, the rest is narrower than 0.7.
+        assert!(shapes.iter().any(|r| r.x0 == 1200 && r.x1 == 6200));
+        assert!(!shapes.iter().any(|r| r.x0 > 6200 && r.x1 <= 6800));
+        // Nothing at all in an outline the keepout fills.
+        assert!(poly_fill(&fill, Rect::new(0, 0, 3000, 3000), &[], 5).is_empty());
+    }
 }

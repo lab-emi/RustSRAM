@@ -22,9 +22,47 @@ use crate::sram::Sram;
 pub struct ArrayPlace {
     /// Position of the origin of the array (of its first block).
     pub origin: Point,
-    /// The connections of the array, from its origin.
+    /// The connections of the array, from its origin: those of the port the floorplan
+    /// belongs to (see [`ArrayGeometry::for_port`]).
     pub geometry: ArrayGeometry,
+    /// Ports per cell of the kit the array is built from.
+    pub ports: u32,
+    /// Whether the array is drawn with this floorplan. Of two ports around one array
+    /// neither draws it; the macro that joins them does.
+    pub draw: bool,
 }
+
+/// What the placement of the logic of one port needs to know of the memory.
+#[derive(Clone, Copy, Debug)]
+pub struct PortShape {
+    /// Data bits.
+    pub width: u32,
+    /// Columns per data bit.
+    pub mux: u32,
+    /// Data columns.
+    pub columns: u32,
+    /// Reference columns after the data columns.
+    pub reference_columns: u32,
+}
+
+/// How the logic of a port shares the macro with the array.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Frame {
+    /// The only port: its rows reach the top of the array, and the array is drawn with it.
+    Alone,
+    /// One of two ports around one array. The port ends below the top of the array, where
+    /// the logic of the other port begins. `align_x`: what the x of the array origin must
+    /// be modulo the pitch of the vertical tracks, so that the tracks of the turned port
+    /// fall on those of the other.
+    Shared {
+        /// Wanted remainder of the array origin's x by the vertical track pitch.
+        align_x: Option<Dbu>,
+    },
+}
+
+/// How far below the top of the array outline a port that shares the array ends: the
+/// bars of the other port's bitlines begin a little above that outline.
+const SHARED_TOP_CLEARANCE: Dbu = 200;
 
 /// The floorplan of a placed macro. Lengths in database units; sites and rows count from
 /// the lower-left corner of the row area.
@@ -419,6 +457,12 @@ pub fn place(rf: &mut Regfile, tech: &Tech, cells: &LeafLibrary) -> Result<Floor
         }
     }
 
+    // A library whose cells do not tie their wells gets tap cells in every row; the rows
+    // grow by the taps.
+    let sites = match insert_taps(design, tech, &mut widths, &mut occupied, origin_x, origin_y)? {
+        Some(needed) => sites.max(needed),
+        None => sites,
+    };
     let fillers = fill_rows(design, tech, &mut occupied, |_| sites, origin_x, origin_y)?;
 
     Ok(Floorplan {
@@ -435,6 +479,127 @@ pub fn place(rf: &mut Regfile, tech: &Tech, cells: &LeafLibrary) -> Result<Floor
         upper_sites: sites,
         array: None,
     })
+}
+
+/// Inserts the tap cell of the library into every row so that no point of a row is farther
+/// from a tap of that row than the description allows, and returns the sites the longest
+/// row then takes (`None` for a library without a tap cell: nothing changes).
+///
+/// A row is walked from the left. A tap goes in front of the first cell whose far end
+/// would otherwise be out of reach of a later tap, and the rest of the row moves right by
+/// its width; a last tap ends the row if its end is not covered. Taps are instances
+/// without pins, like fillers.
+fn insert_taps(
+    design: &mut Design,
+    tech: &Tech,
+    widths: &mut Widths<'_>,
+    occupied: &mut [Vec<(u32, u32)>],
+    origin_x: Dbu,
+    origin_y: Dbu,
+) -> Result<Option<u32>, GenError> {
+    let Some(tap) = tech.stdcells.tap.as_ref() else {
+        return Ok(None);
+    };
+    let site = tech.stdcells.site_width;
+    let row_h = tech.stdcells.row_height;
+    let reach = (tap.max_distance / site) as u32;
+    if widths.of(&tap.cell)? != tap.sites || reach == 0 {
+        return Err(GenError::Tech(format!(
+            "tap cell {}: the description says {} sites, and a reach of {} sites",
+            tap.cell, tap.sites, reach
+        )));
+    }
+    // The placed cells of each row: (first site, width, instance).
+    let mut rows: Vec<Vec<(u32, u32, usize)>> = vec![Vec::new(); occupied.len()];
+    for (i, inst) in design.insts.iter().enumerate() {
+        let Some(loc) = inst.loc else {
+            continue;
+        };
+        let row = ((loc.y - origin_y) / row_h) as usize;
+        let at = ((loc.x - origin_x) / site) as u32;
+        let w = widths.of(&inst.cell)?;
+        rows.get_mut(row)
+            .ok_or_else(|| GenError::Internal(format!("{} is above the rows", inst.name)))?
+            .push((at, w, i));
+    }
+    // Per row: the taps, the end of the last cell or tap, and the first site no tap covers.
+    let mut state: Vec<(Vec<u32>, u32, u32)> = Vec::with_capacity(rows.len());
+    for (row, cells) in rows.iter_mut().enumerate() {
+        cells.sort_unstable();
+        let mut taps: Vec<u32> = Vec::new();
+        let mut shift = 0;
+        // The leftmost site that no tap covers yet.
+        let mut open = 0u32;
+        let mut end = 0u32;
+        let mut moved: Vec<(u32, u32)> = Vec::with_capacity(cells.len() + 4);
+        for &(at, w, i) in cells.iter() {
+            let (start, stop) = (at + shift, at + shift + w);
+            if w > reach {
+                return Err(GenError::Place(format!(
+                    "{} is wider than the reach of a tap cell",
+                    design.insts[i].name
+                )));
+            }
+            let start = if stop > open + reach {
+                // A tap behind this cell would be too far from the open site.
+                taps.push(start);
+                moved.push((start, tap.sites));
+                shift += tap.sites;
+                open = start + tap.sites + reach;
+                start + tap.sites
+            } else {
+                start
+            };
+            design.insts[i].loc = design.insts[i].loc.map(|loc| Loc {
+                x: origin_x + start as Dbu * site,
+                ..loc
+            });
+            moved.push((start, w));
+            end = start + w;
+            // Room after the cell, where the description asks for it.
+            shift += tap.padding;
+        }
+        occupied[row] = moved;
+        state.push((taps, end, open));
+    }
+    // The rows end where the longest ends; a row whose end no tap covers gets a last tap
+    // there. That may lengthen the longest row by a tap, so repeat until nothing changes.
+    let mut longest = state.iter().map(|s| s.1).max().unwrap_or(0);
+    loop {
+        let mut changed = false;
+        for (row, (taps, end, open)) in state.iter_mut().enumerate() {
+            if *open >= longest && !taps.is_empty() {
+                continue;
+            }
+            let at = (*end).max(longest.saturating_sub(tap.sites));
+            taps.push(at);
+            occupied[row].push((at, tap.sites));
+            *end = at + tap.sites;
+            *open = *end + reach;
+            changed = true;
+        }
+        longest = state.iter().map(|s| s.1).max().unwrap_or(0);
+        if !changed {
+            break;
+        }
+    }
+    for (row, (taps, _, _)) in state.iter().enumerate() {
+        for (k, at) in taps.iter().enumerate() {
+            let id = design.insts.len();
+            design.inst(
+                format!("tap_{row}_{k}"),
+                &tap.cell,
+                Zone::Corner,
+                Vec::new(),
+            );
+            design.insts[id].loc = Some(Loc {
+                x: origin_x + *at as Dbu * site,
+                y: origin_y + row as Dbu * row_h,
+                orient: Floorplan::row_orient(row as u32),
+            });
+        }
+    }
+    Ok(Some(longest))
 }
 
 /// Closes every gap of every row with filler cells. `occupied[row]` lists the placed cells
@@ -520,6 +685,47 @@ pub fn place_sram(
     sram: &mut Sram,
     tech: &Tech,
     cells: &LeafLibrary,
+    extra_rows: u32,
+) -> Result<Floorplan, GenError> {
+    let kit = tech
+        .bitcell_kit
+        .as_ref()
+        .ok_or_else(|| GenError::Tech(format!("{}: no bitcell kit is described", tech.name)))?;
+    let geometry = kit
+        .geometry(sram.rows, sram.array_columns())
+        .map_err(|e| GenError::Tech(e.to_string()))?;
+    let shape = PortShape {
+        width: sram.width,
+        mux: sram.mux,
+        columns: sram.columns,
+        reference_columns: sram.reference_columns,
+    };
+    place_port(
+        &mut sram.design,
+        shape,
+        kit,
+        geometry,
+        Frame::Alone,
+        extra_rows,
+        tech,
+        cells,
+    )
+}
+
+/// Places the logic of one port below and left of an array of the given geometry (that of
+/// the port: its bitlines end at the bottom, its word lines at the left) and adds the
+/// fillers. `extra_rows` rows more than the cells need are used below the array: the cells
+/// spread over them, which leaves the router more tracks.
+#[allow(clippy::too_many_arguments)]
+pub fn place_port(
+    design: &mut Design,
+    shape: PortShape,
+    kit: &rustsram_tech::BitcellKit,
+    geometry: ArrayGeometry,
+    frame: Frame,
+    extra_rows: u32,
+    tech: &Tech,
+    cells: &LeafLibrary,
 ) -> Result<Floorplan, GenError> {
     let site = tech.stdcells.site_width;
     let row_h = tech.stdcells.row_height;
@@ -528,20 +734,12 @@ pub fn place_sram(
             "the routing grid must match the placement site and divide the row height".into(),
         ));
     }
-    let kit = tech
-        .bitcell_kit
-        .as_ref()
-        .ok_or_else(|| GenError::Tech(format!("{}: no bitcell kit is described", tech.name)))?;
-    let geometry = kit
-        .geometry(sram.rows, sram.array_columns())
-        .map_err(|e| GenError::Tech(e.to_string()))?;
     let outline = geometry.outline;
     let mut widths = Widths {
         cells,
         site,
         cache: BTreeMap::new(),
     };
-    let design = &mut sram.design;
 
     // ---- the cells of each zone, in netlist order ---------------------------------------------
     let mut corner: Vec<usize> = Vec::new();
@@ -563,7 +761,19 @@ pub fn place_sram(
 
     // ---- the rows left of the array -------------------------------------------------------------
     let gap_y = ARRAY_GAP_TRACKS * tech.grid.pitch_y;
-    let upper_rows = ((gap_y + outline.height() + row_h - 1) / row_h) as u32;
+    // Alone, the rows reach the top of the array. A port that shares the array ends on
+    // the last track that is clear of its top, and its rows end a margin below that.
+    let py = tech.grid.pitch_y;
+    let shared_top = match frame {
+        Frame::Alone => None,
+        Frame::Shared { .. } => {
+            Some((gap_y + outline.height() - SHARED_TOP_CLEARANCE).div_euclid(py) * py)
+        }
+    };
+    let upper_rows = match shared_top {
+        None => ((gap_y + outline.height() + row_h - 1) / row_h) as u32,
+        Some(top) => (((top - MARGIN_TOP_TRACKS * py) / row_h).max(1)) as u32,
+    };
     let mut periphery_items: Vec<(usize, u32, u32)> = Vec::new(); // (instance, preferred row, width)
     for (row, list) in &periphery {
         let y = gap_y - outline.y0
@@ -599,8 +809,16 @@ pub fn place_sram(
     // ---- x of the array and of the bit zones ----------------------------------------------------
     let origin_x = MARGIN_X_TRACKS * tech.grid.pitch_x;
     let origin_y = MARGIN_BOTTOM_TRACKS * tech.grid.pitch_y;
-    let array_x = origin_x + (periphery_w + ARRAY_GAP_SITES) as Dbu * site - outline.x0;
-    let array_sites = ((outline.width() + site - 1) / site) as u32 + ARRAY_RIGHT_SITES;
+    let mut array_x = origin_x + (periphery_w + ARRAY_GAP_SITES) as Dbu * site - outline.x0;
+    let mut shift = 0;
+    if let Frame::Shared {
+        align_x: Some(wanted),
+    } = frame
+    {
+        shift = (wanted - array_x).rem_euclid(tech.grid.pitch_x);
+        array_x += shift;
+    }
+    let array_sites = ((outline.width() + shift + site - 1) / site) as u32 + ARRAY_RIGHT_SITES;
     let sites = periphery_w + ARRAY_GAP_SITES + array_sites;
     let half_column = kit.block_pitch[0] / (2 * kit.block_columns as Dbu);
     let zone_of = |first: u32, count: u32| -> (u32, u32) {
@@ -612,10 +830,10 @@ pub fn place_sram(
         let start = ((array_x + x0 - origin_x) / site).max(0) as u32;
         (start.min(sites - 1), (((x1 - x0) / site) as u32).max(1))
     };
-    let mut bit_zones: Vec<(u32, u32)> = (0..sram.width)
-        .map(|bit| zone_of(bit * sram.mux, sram.mux))
+    let mut bit_zones: Vec<(u32, u32)> = (0..shape.width)
+        .map(|bit| zone_of(bit * shape.mux, shape.mux))
         .collect();
-    bit_zones.push(zone_of(sram.columns, sram.reference_columns));
+    bit_zones.push(zone_of(shape.columns, shape.reference_columns));
 
     // ---- the rows below the array -----------------------------------------------------------------
     let mut bottom_cells: Vec<(usize, u32, u32)> = Vec::new(); // (instance, wanted first site, width)
@@ -631,14 +849,19 @@ pub fn place_sram(
             bottom_cells.push((i, start, widths.of(&design.insts[i].cell)?));
         }
     }
+    // The packer takes the cells in the order of their columns from the left. The bits of
+    // a port that sees the array turned run from the right; sorted by where they want to
+    // be (a stable sort: a port that sees the array as it stands keeps its order).
+    bottom_cells.sort_by_key(|c| c.1);
     let bottom_items: Vec<(u32, u32)> = bottom_cells.iter().map(|c| (c.1, c.2)).collect();
-    let Some(bottom_rows) =
+    let Some(needed) =
         (1..=MAX_BOTTOM_ROWS).find(|r| pack_bottom(&bottom_items, sites, *r).is_some())
     else {
         return Err(GenError::Place(format!(
             "the logic below the array does not fit in {MAX_BOTTOM_ROWS} rows"
         )));
     };
+    let bottom_rows = (needed + extra_rows).min(MAX_BOTTOM_ROWS);
     let total_rows = bottom_rows + upper_rows;
 
     // ---- positions -----------------------------------------------------------------------------------
@@ -683,7 +906,10 @@ pub fn place_sram(
     let upper_y = origin_y + bottom_rows as Dbu * row_h;
     Ok(Floorplan {
         width: 2 * origin_x + sites as Dbu * site,
-        height: origin_y + total_rows as Dbu * row_h + MARGIN_TOP_TRACKS * tech.grid.pitch_y,
+        height: match shared_top {
+            None => origin_y + total_rows as Dbu * row_h + MARGIN_TOP_TRACKS * py,
+            Some(top) => upper_y + top,
+        },
         origin_x,
         origin_y,
         sites,
@@ -696,6 +922,8 @@ pub fn place_sram(
         array: Some(ArrayPlace {
             origin: Point::new(array_x, upper_y + gap_y - outline.y0),
             geometry,
+            ports: kit.ports,
+            draw: frame == Frame::Alone,
         }),
     })
 }

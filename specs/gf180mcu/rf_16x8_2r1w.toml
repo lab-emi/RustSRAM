@@ -1,0 +1,7 @@
+# A two-read, one-write register file of 16 words of 8 bits.
+name = "rf_16x8_2r1w"
+product = "regfile"
+pdk = "gf180mcu-7t5v0"
+words = 16
+width = 8
+ports = "2r1w"

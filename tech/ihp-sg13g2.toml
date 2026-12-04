@@ -12,14 +12,28 @@ boundary_layer = [189, 4]
 source = "https://github.com/IHP-GmbH/IHP-Open-PDK"
 version = "v0.3.0"
 revision = "5cccb161f7492697cfa52eb14dc03beb00bdca9e"
+# Compiled device models: built on each host by the PDK's openvaf-compile-va.sh from the
+# Verilog-A sources pinned below. Their bytes depend on the compiler and the machine, so
+# they are hashed into every manifest but not compared with a pin.
+built = [
+    "libs.tech/ngspice/osdi/psp103.osdi",
+    "libs.tech/ngspice/osdi/psp103_nqs.osdi",
+    "libs.tech/ngspice/osdi/r3_cmc.osdi",
+    "libs.tech/ngspice/osdi/mosvar.osdi",
+]
 
 [pdk.files]
 "libs.ref/sg13g2_sram/gds/RM_IHPSG13_1P_64x64_c2_bm_bist.gds" = "5c572cd0e1e62c5364c9d9f8e7e906df2ff5b8267f1c2b7d04fdfa4a450c7607"
+"libs.ref/sg13g2_sram/gds/RM_IHPSG13_2P_64x32_c2.gds" = "9d1b75300647652a5bb42949d5bd6b14f0ec79916ee88c6b3fa3f4566c8eb87f"
 "libs.ref/sg13g2_stdcell/lef/sg13g2_stdcell.lef" = "c9bbc02d0c2cba3b15cd89a208750d25de882f02a2927ae78ba6422109fb01d0"
 "libs.ref/sg13g2_stdcell/lef/sg13g2_tech.lef" = "a12fecdead5721dc3bd14fb75bd0915c61afba064e38af8c7b69d59d9da05080"
 "libs.ref/sg13g2_stdcell/gds/sg13g2_stdcell.gds" = "6ee92931ad70eeb8f79ca89fe0d4f38892d9e7e14d1a1b21bfb7118e55bf232f"
 "libs.ref/sg13g2_stdcell/cdl/sg13g2_stdcell.cdl" = "6f629dc6b0d21df83fba7deb462a11217dd4b0737e99cd18a0a05ab876667c9a"
 "libs.ref/sg13g2_stdcell/spice/sg13g2_stdcell.spice" = "e9d9d5f58f118326588323dbb7a0c669ddfc19af700d838d0772e0e31f0841ac"
+# The timing libraries of the cells: characterisation reads constraints, delays and leakage.
+"libs.ref/sg13g2_stdcell/lib/sg13g2_stdcell_slow_1p08V_125C.lib" = "1ac6a0301184b3a8aa1a4a01910967f624c8e869517777f529985f11f04588c3"
+"libs.ref/sg13g2_stdcell/lib/sg13g2_stdcell_typ_1p20V_25C.lib" = "7677a8918689f452e80405ad16a83e744709342574f2aedcc507c2758986b396"
+"libs.ref/sg13g2_stdcell/lib/sg13g2_stdcell_fast_1p32V_m40C.lib" = "f191a3132d0f2f59ca2721884cdb1d8360c8fbf3e0012056af62583dd69ae701"
 "libs.ref/sg13g2_stdcell/verilog/sg13g2_stdcell.v" = "9c91c5311e0b10525b2e02bfd30910927d821c0928aff45cb7f34f3a6a3280f8"
 "libs.ref/sg13g2_stdcell/verilog/sg13g2_udp.v" = "5491a3edf7468792b5222e7abe057e0583a407c01b2086d4fd44a55b6cf88055"
 "libs.tech/klayout/tech/drc/ihp-sg13g2.drc" = "0620b737538af7c86dfb7c6ca0ba3a38f8410b0d51412978ca977ea3df3fb693"
@@ -33,7 +47,21 @@ revision = "5cccb161f7492697cfa52eb14dc03beb00bdca9e"
 "libs.tech/magic/ihp-sg13g2.tech" = "13c82e848a6c78dee1e5bb818c9b19d94a817ae41d864cce1f3bc84b84ce41a7"
 "libs.tech/magic/ihp-sg13g2-extract.tech" = "9f6ffa0c4dfa44b2422d7829b429f524a965709e89c0c3eede0ac52919fd3bda"
 "libs.tech/magic/ihp-sg13g2-cifin.tech" = "03146403869d0efa6ef04507ab7778df70844344714903f915559e79c21eab29"
-"libs.tech/ngspice/osdi/psp103.osdi" = "c3ad6e580aa22ca9c6cf8b49654f2bd0362a40601f0ef25d8e0bed06b4b87b66"
+# The sources of the compiled MOS model (psp103.osdi is built from them on each host).
+"libs.tech/verilog-a/psp103/psp103.va" = "127be82891919323e60eec7ae02b0c034b396800884e8daf5561c9d3588684ba"
+"libs.tech/verilog-a/psp103/Common103_macrodefs.include" = "6e5d3ddee77dfee0c8229e88cce579988ed39246c366ce3ee73631bd5d90bdd1"
+"libs.tech/verilog-a/psp103/JUNCAP200_InitModel.include" = "19f597782a20b62e273cb0aeb17f5a983205ffd44ab179b630c9d79fbb4d280a"
+"libs.tech/verilog-a/psp103/JUNCAP200_macrodefs.include" = "62d5271df8aab2d171e4cf694dc7ab96f7f2b60e65aee8c6405d42b5986fe09b"
+"libs.tech/verilog-a/psp103/JUNCAP200_parlist.include" = "5189b125ba65900d15ca372ac665adcf501beab145ef44643773cd875bab764b"
+"libs.tech/verilog-a/psp103/JUNCAP200_varlist1.include" = "352d34aea53cc433b1f201374c946e6ee416aa873ba4d4ebbb6a93f6d97afb91"
+"libs.tech/verilog-a/psp103/JUNCAP200_varlist2.include" = "198fa59fc940dce7fb3d93a7ed435a8304fa9eb3a8f8acbce3df027fddeac88c"
+"libs.tech/verilog-a/psp103/PSP103_binning.include" = "9005565ed830799e59f970ee75e2b7da16562d6efb4fb9966ee77228a1b5b2a8"
+"libs.tech/verilog-a/psp103/PSP103_binpars.include" = "a8a3467dcc15491c3ce57ec764c5606fd0010555c6e9f4993bfb84ea99bf72f5"
+"libs.tech/verilog-a/psp103/PSP103_ChargesNQS.include" = "4c748973f874ad8599153fab85f92a9b3fc6fa17375f83023ef0a4dbe9878681"
+"libs.tech/verilog-a/psp103/PSP103_InitNQS.include" = "b619748704483c1e09b49a09a9502a7e9ad89d00d664475a636ec90c0803dfd9"
+"libs.tech/verilog-a/psp103/PSP103_macrodefs.include" = "dc1acff3800d3d98c43c213503300a767633c9e529be97170b44a0119d862fd9"
+"libs.tech/verilog-a/psp103/PSP103_module.include" = "cb8e10863ea8c01605274abf5809f9ba33ceead71a1001d0d2cec7d8cb3b1bdc"
+"libs.tech/verilog-a/psp103/PSP103_SPCalculation.include" = "9f5dddb3be0a021306663ca1da0da8fd8b3c39de1876c5d69910d9ac12e9fe2d"
 "libs.tech/ngspice/models/cornerMOSlv.lib" = "03d505847c880d233b341be115a1e5460edf4d8e9b3e8a7df791a52fa4455d67"
 "libs.tech/ngspice/models/sg13g2_moslv_mod.lib" = "124c48af28aee8f4788170b50dbb4d798e7d830c6bb37516f749e16f676fa9db"
 "libs.tech/ngspice/models/sg13g2_moslv_mismatch.lib" = "2d3251e2d42eadb0f8af152a4915fdc60a68bceb95a2d17a52f90cfb34b7e63e"
@@ -62,6 +90,22 @@ TopVia2 = { drawing = [133, 0] }
 TopMetal2 = { drawing = [134, 0], pin = [134, 2], text = [134, 25] }
 SRAM = { drawing = [25, 0] }
 TEXT = { drawing = [63, 0] }
+
+# GatPoly:filler in the parts of a macro no cell covers (rules GFil.a-f of the decks: at most
+# 5.0 and at least 0.7 um wide, 0.8 um apart, 1.1 um from Activ, GatPoly, Cont, pSD,
+# nSD:block, SalBlock, NWell, nBuLay and TRANS; here 1.0 and 1.2 um). GFil.g, a global
+# GatPoly density of at least 15 %, is a rule of the macro, not of chip finishing: every
+# prebuilt memory of the PDK meets it by itself (18.3 to 21.1 %, 2026-11-14), while the
+# drawn two-port 64x8 had 14.88 % (blank corners of its floorplan). The decks and the LVS
+# deck count the filler as gate polysilicon; it touches no contact, so it forms no device
+# and no net with a terminal, and magic extracts no capacitance for it.
+[poly_fill]
+layer = [5, 22]
+height = 1400
+max_width = 5000
+min_width = 700
+space = 1000
+keepout = 1200
 
 [grid]
 pitch_x = 480
@@ -178,38 +222,62 @@ fillers = [[8, "sg13g2_fill_8"], [4, "sg13g2_fill_4"], [2, "sg13g2_fill_2"], [1,
 # from a tie, and rule NW.d (0.31 um) of the maximal deck reports that corner.
 well_cap = ["NWell", 500]
 
+# drive_f: the load a cell drives with a delay of 0.25 ns at the slow corner (1.08 V, 125 C,
+# input transition 0.17 ns), interpolated from the PDK's Liberty tables; input_f: the
+# capacitance of its data input from the same file.
 [stdcells.roles]
 # The latch with a reset is two sites narrower than the one without; its reset is tied off.
 latch = { cell = "sg13g2_dlhrq_1", pins = { d = "D", gate = "GATE", reset_n = "RESET_B", q = "Q" }, sim_delay_ps = 250 }
 dff = { cell = "sg13g2_dfrbpq_1", pins = { d = "D", clk = "CLK", reset_n = "RESET_B", q = "Q" }, sim_delay_ps = 300 }
+# The start flip-flop of an SRAM port: its inverted output sets the access latch.
+dffn = { cell = "sg13g2_dfrbp_1", pins = { d = "D", clk = "CLK", reset_n = "RESET_B", q = "Q", q_n = "Q_N" }, sim_delay_ps = 300 }
 icg = { cell = "sg13g2_lgcp_1", pins = { en = "GATE", clk = "CLK", gclk = "GCLK" }, sim_delay_ps = 200 }
-inv = { cell = "sg13g2_inv_1", pins = { a = "A", y = "Y" } }
-inv4 = { cell = "sg13g2_inv_4", pins = { a = "A", y = "Y" } }
-inv8 = { cell = "sg13g2_inv_8", pins = { a = "A", y = "Y" } }
+inv = { cell = "sg13g2_inv_1", pins = { a = "A", y = "Y" }, drive_f = 31e-15, input_f = 2.7e-15 }
+inv2 = { cell = "sg13g2_inv_2", pins = { a = "A", y = "Y" }, drive_f = 62e-15, input_f = 5.3e-15 }
+inv4 = { cell = "sg13g2_inv_4", pins = { a = "A", y = "Y" }, drive_f = 125e-15, input_f = 10.6e-15 }
+inv8 = { cell = "sg13g2_inv_8", pins = { a = "A", y = "Y" }, drive_f = 249e-15, input_f = 21.1e-15 }
 delay = { cell = "sg13g2_dlygate4sd3_1", pins = { a = "A", x = "X" }, sim_delay_ps = 450 }
 buf = { cell = "sg13g2_buf_2", pins = { a = "A", x = "X" } }
 buf4 = { cell = "sg13g2_buf_4", pins = { a = "A", x = "X" } }
 buf8 = { cell = "sg13g2_buf_8", pins = { a = "A", x = "X" } }
 and2 = { cell = "sg13g2_and2_1", pins = { a = "A", b = "B", x = "X" } }
 or2 = { cell = "sg13g2_or2_1", pins = { a = "A", b = "B", x = "X" } }
-nand2 = { cell = "sg13g2_nand2_1", pins = { a = "A", b = "B", y = "Y" } }
-nand3 = { cell = "sg13g2_nand3_1", pins = { a = "A", b = "B", c = "C", y = "Y" } }
-nand4 = { cell = "sg13g2_nand4_1", pins = { a = "A", b = "B", c = "C", d = "D", y = "Y" } }
+nand2 = { cell = "sg13g2_nand2_1", pins = { a = "A", b = "B", y = "Y" }, drive_f = 30e-15 }
+nand3 = { cell = "sg13g2_nand3_1", pins = { a = "A", b = "B", c = "C", y = "Y" }, drive_f = 29e-15 }
+nand4 = { cell = "sg13g2_nand4_1", pins = { a = "A", b = "B", c = "C", d = "D", y = "Y" }, drive_f = 28e-15 }
 aoi22 = { cell = "sg13g2_a22oi_1", pins = { a1 = "A1", a2 = "A2", b1 = "B1", b2 = "B2", y = "Y" } }
 nor2 = { cell = "sg13g2_nor2_1", pins = { a = "A", b = "B", y = "Y" } }
 nor3 = { cell = "sg13g2_nor3_1", pins = { a = "A", b = "B", c = "C", y = "Y" } }
 nor4 = { cell = "sg13g2_nor4_1", pins = { a = "A", b = "B", c = "C", d = "D", y = "Y" } }
 mux2 = { cell = "sg13g2_mux2_1", pins = { a0 = "A0", a1 = "A1", s = "S", x = "X" } }
 # For the periphery of SRAM macros.
-inv16 = { cell = "sg13g2_inv_16", pins = { a = "A", y = "Y" } }
+inv16 = { cell = "sg13g2_inv_16", pins = { a = "A", y = "Y" }, drive_f = 487e-15, input_f = 41.1e-15 }
 aoi21 = { cell = "sg13g2_a21oi_1", pins = { a1 = "A1", a2 = "A2", b1 = "B1", y = "Y" } }
 nor2b = { cell = "sg13g2_nor2b_1", pins = { a = "A", b_n = "B_N", y = "Y" } }
-einv = { cell = "sg13g2_einvn_2", pins = { a = "A", enable_n = "TE_B", z = "Z" } }
+nand2s = { cell = "sg13g2_nand2_2", pins = { a = "A", b = "B", y = "Y" } }
+and2s = { cell = "sg13g2_and2_2", pins = { a = "A", b = "B", x = "X" } }
+and3 = { cell = "sg13g2_and3_1", pins = { a = "A", b = "B", c = "C", x = "X" } }
+nand2b2 = { cell = "sg13g2_nand2b_2", pins = { a_n = "A_N", b = "B", y = "Y" } }
+oai21 = { cell = "sg13g2_o21ai_1", pins = { a1 = "A1", a2 = "A2", b1 = "B1", y = "Y" } }
+einv = { cell = "sg13g2_einvn_2", pins = { a = "A", enable_n = "TE_B", z = "Z" }, drive_f = 36e-15, input_f = 4.0e-15 }
+einv4 = { cell = "sg13g2_einvn_4", pins = { a = "A", enable_n = "TE_B", z = "Z" }, drive_f = 73e-15, input_f = 7.8e-15 }
+einv8 = { cell = "sg13g2_einvn_8", pins = { a = "A", enable_n = "TE_B", z = "Z" }, drive_f = 146e-15, input_f = 15.5e-15 }
 delay1 = { cell = "sg13g2_dlygate4sd1_1", pins = { a = "A", x = "X" }, sim_delay_ps = 200 }
 tiehi = { cell = "sg13g2_tiehi", pins = { y = "L_HI" } }
+# Drawn periphery (rustsram_cells::periphery), placed and routed like library cells.
+pm = { cell = "rs_pm", pins = { blt = "BLT", blc = "BLC", pchb = "PCHB", wsel = "WSEL", dw = "DW", dwb = "DWB" }, sim_delay_ps = 20 }
+rm = { cell = "rs_rm", pins = { blt = "BLT", blc = "BLC", rselb = "RSELB", dl = "DL", dlb = "DLB" }, sim_delay_ps = 20 }
+# rs_sa: QO high once the latch decides the cell holds 0, QBO for a 1 (buffered latch nodes).
+sa = { cell = "rs_sa", pins = { dl = "DL", dlb = "DLB", sae = "SAE", zero = "QO", one = "QBO" }, sim_delay_ps = 60 }
+rep4 = { cell = "rs_rep4", pins = { rbl = "RBL", rwl = "RWL", hi = "HI" } }
+rep6 = { cell = "rs_rep6", pins = { rbl = "RBL", rwl = "RWL", hi = "HI" } }
+rep8 = { cell = "rs_rep8", pins = { rbl = "RBL", rwl = "RWL", hi = "HI" } }
+rep12 = { cell = "rs_rep12", pins = { rbl = "RBL", rwl = "RWL", hi = "HI" } }
 tielo = { cell = "sg13g2_tielo", pins = { y = "L_LO" } }
 
-# The three points the plan names, then the two cross corners the PDK models.
+# The three points the plan names, then the two cross corners the PDK models. A timing view
+# is written for the three points the PDK has cell libraries for; at the fast point that
+# library is for -40 C, the simulation for -55 C.
 [[corners]]
 name = "slow"
 vdd = 1.08
@@ -217,6 +285,7 @@ temp_c = 125.0
 mos_section = "mos_ss"
 mismatch_section = "mos_ss_mismatch"
 stdcell_liberty = "slow_1p08V_125C"
+timing_view = true
 
 [[corners]]
 name = "typ"
@@ -225,6 +294,7 @@ temp_c = 25.0
 mos_section = "mos_tt"
 mismatch_section = "mos_tt_mismatch"
 stdcell_liberty = "typ_1p20V_25C"
+timing_view = true
 
 [[corners]]
 name = "fast"
@@ -233,6 +303,7 @@ temp_c = -55.0
 mos_section = "mos_ff"
 mismatch_section = "mos_ff_mismatch"
 stdcell_liberty = "fast_1p32V_m40C"
+timing_view = true
 
 [[corners]]
 name = "sf"
@@ -261,7 +332,7 @@ osdi = ["psp103.osdi", "psp103_nqs.osdi", "r3_cmc.osdi", "mosvar.osdi"]
 [extract]
 tool = "magic"
 rcfile = "libs.tech/magic/ihp-sg13g2.magicrc"
-parasitics = "device geometry, node and coupling capacitance; no wire resistance"
+parasitics = "device geometry, node and coupling capacitance; no wire resistance (the marker resistors of a bitcell kit are kept as drawn)"
 pull_up_model = "sg13_lv_pmos"
 
 # The charge tolerance is far below the simulator's default of 1e-14 C: with the default,
@@ -280,6 +351,7 @@ input_slew_ps = 50.0
 output_load_ff = 5.0
 level_margin = 0.1
 regfile_period_ps = 16000.0
+sram_period_ps = 10000.0
 mismatch_samples = 2
 
 [checks]
@@ -360,7 +432,13 @@ straps = [
   { supply = "power", x0 = 5780, x1 = 8590 },
 ]
 strap_span = [-1410, 17485]
-wordline_load_f = 1.6e-15
+# Loads measured on extracted macros (magic, node and coupling capacitance; 16 and 32 rows,
+# 34 and 66 columns): a word line has 1.05 fF of wire and two access gates per column; a
+# bitline has 0.39 fF of wire per row plus the drain of one access transistor, and 4 fF of
+# wire on its way to the periphery plus the cells connected there.
+wordline_load_f = 2.0e-15
+bitline_load_f = 0.6e-15
+bitline_base_f = 10e-15
 cell_subckt = "rustsram_kit_bitcell"
 cell_netlist = """
 .SUBCKT rustsram_kit_bitcell BLC_BOT BLC_TOP BLT_BOT BLT_TOP LWL RWL VDD VSS
@@ -382,3 +460,135 @@ MN1 VSS LWL VSS VSS sg13_lv_nmos m=1 w=300.0n l=130.00n ng=1
 MN0 VSS FLOAT VSS VSS sg13_lv_nmos m=1 w=300.0n l=130.00n ng=1
 .ENDS
 """
+
+# The kit of the PDK's two-port macros: a cell of eight transistors with two read/write
+# ports (A is port 0, B is port 1), in blocks of 16 rows by 2 columns like the one-port kit.
+# Measured on RM_IHPSG13_2P_64x32_c2.gds (docs/phase0.md, "Two-port kit facts"). Odd rows are
+# mirrored top to bottom; columns are not mirrored. Every cell has six marker resistors.
+# The three loads are estimates from the one-port kit (longer cell, two access gates per
+# port): they size drivers only, and are to be measured on an extracted array.
+[bitcell_kit_2p]
+gds = "libs.ref/sg13g2_sram/gds/RM_IHPSG13_2P_64x32_c2.gds"
+block = "RM_IHPSG13_2P_BITKIT_16x2_SRAM"
+edge = "RM_IHPSG13_2P_BITKIT_16x2_EDGE_LR"
+power = "RM_IHPSG13_2P_BITKIT_16x2_POWER_ramblk"
+power_blocks = 2
+block_rows = 16
+block_columns = 2
+block_pitch = [8840, 20700]
+row_pitch = 1230
+block_box = [-545, -1515, 9350, 19970]
+edge_width = 1725
+ports = 2
+wordline_offsets = [410, -410]
+mirror_columns = false
+bitline_layer = "Metal2"
+bitlines = [
+  { port = 1, side = "true", column = 0, x = 490 },
+  { port = 0, side = "true", column = 0, x = 1145 },
+  { port = 1, side = "complement", column = 0, x = 3275 },
+  { port = 0, side = "complement", column = 0, x = 3930 },
+  { port = 1, side = "true", column = 1, x = 4910 },
+  { port = 0, side = "true", column = 1, x = 5565 },
+  { port = 1, side = "complement", column = 1, x = 7695 },
+  { port = 0, side = "complement", column = 1, x = 8350 },
+]
+bitline_end = -1490
+# Bitlines and the supply lines beside them end at the same height at the top of a block.
+bitline_top = 19940
+wordline_layer = "Metal3"
+wordline_end = -1725
+strap_layer = "Metal4"
+straps = [
+  { supply = "ground", x0 = 0, x1 = 4420 },
+  { supply = "power", x0 = 8840, x1 = 13260 },
+]
+strap_span = [-1490, 19970]
+wordline_load_f = 2.6e-15
+bitline_load_f = 0.7e-15
+bitline_base_f = 10e-15
+cell_subckt = "rustsram_kit_bitcell_2p"
+cell_netlist = """
+.SUBCKT rustsram_kit_bitcell_2p A_BLC_BOT A_BLC_TOP A_BLT_BOT A_BLT_TOP A_LWL A_RWL B_BLC_BOT B_BLC_TOP B_BLT_BOT B_BLT_TOP B_LWL B_RWL VDD VSS
+MN5 NC B_RWL B_BLC_BOT VSS sg13_lv_nmos m=1 w=300.0n l=130.00n ng=1
+MN4 B_BLT_BOT B_LWL NT VSS sg13_lv_nmos m=1 w=300.0n l=130.00n ng=1
+MN0 NC NT VSS VSS sg13_lv_nmos m=1 w=600.0n l=130.00n ng=2
+MN1 NT NC VSS VSS sg13_lv_nmos m=1 w=600.0n l=130.00n ng=2
+MN3 NC A_RWL A_BLC_TOP VSS sg13_lv_nmos m=1 w=300.0n l=130.00n ng=1
+MN2 A_BLT_TOP A_LWL NT VSS sg13_lv_nmos m=1 w=300.0n l=130.00n ng=1
+MP1 NT NC VDD VDD sg13_lv_pmos m=1 w=150.00n l=130.00n ng=1
+MP0 NC NT VDD VDD sg13_lv_pmos m=1 w=150.00n l=130.00n ng=1
+R5 B_RWL B_LWL 0.264 res_metal3 w=2e-07 l=6e-07
+R4 B_BLC_BOT B_BLC_TOP 0.264 res_metal2 w=2e-07 l=6e-07
+R3 B_BLT_BOT B_BLT_TOP 0.264 res_metal2 w=2e-07 l=6e-07
+R1 A_BLC_BOT A_BLC_TOP 0.264 res_metal2 w=2e-07 l=6e-07
+R0 A_BLT_BOT A_BLT_TOP 0.264 res_metal2 w=2e-07 l=6e-07
+R2 A_RWL A_LWL 0.264 res_metal3 w=2e-07 l=6e-07
+.ENDS
+"""
+edge_subckt = "rustsram_kit_edge_2p"
+edge_netlist = """
+.SUBCKT rustsram_kit_edge_2p A_LWL B_LWL VDD VSS
+MN1 VSS A_LWL VSS VSS sg13_lv_nmos m=1 w=300.0n l=130.00n ng=1
+MN0 VSS B_LWL VSS VSS sg13_lv_nmos m=1 w=300.0n l=130.00n ng=1
+.ENDS
+"""
+
+# Front-end rules for drawn transistors (rustsram_cells::draw), from the PDK's layout rules
+# (libs.doc/doc/SG13G2_os_layout_rules.pdf, rev. 0.4) and the default values of its KLayout
+# deck (rule_decks/sg13g2_tech_default.json); the decks remain the judge. Database units
+# (1 nm); areas in square database units. N+ active is active outside pSD (no n+ layer).
+[devices]
+activ = "Activ"
+poly = "GatPoly"
+cont = "Cont"
+psd = "pSD"
+nwell = "NWell"
+nmos_model = "sg13_lv_nmos"
+pmos_model = "sg13_lv_pmos"
+activ_width = 150            # Act.a
+activ_space = 210            # Act.b
+activ_min_area = 122000      # Act.d
+sd_extension = 230           # Act.c
+gate_length = 130            # Gat.a
+poly_space = 180             # Gat.b
+end_cap = 180                # Gat.c
+poly_to_activ = 70           # Gat.d
+poly_min_area = 90000        # Gat.e
+cont_size = 160              # Cnt.a
+cont_space = 180             # Cnt.b
+activ_enclosure = 70         # Cnt.c
+poly_enclosure = 70          # Cnt.d
+cont_on_poly_to_activ = 140  # Cnt.e
+cont_on_activ_to_poly = 110  # Cnt.f
+metal1_end_enclosure = 50    # M1.c1
+psd_enclosure_activ = 180    # pSD.c
+psd_enclosure_gate = 300     # pSD.i
+psd_to_nactiv = 180          # pSD.d
+psd_to_ngate = 300           # pSD.j
+psd_width = 310              # pSD.a
+psd_min_area = 250000        # pSD.k
+psd_enclosure_tie = 30       # pSD.c1
+psd_to_ntie = 30             # pSD.d1
+nwell_enclosure_pactiv = 310 # NW.c
+nwell_enclosure_tie = 240    # NW.e
+nwell_to_nactiv = 310        # NW.d
+nwell_to_ptie = 240          # NW.f
+nwell_width = 620            # NW.a
+
+# The frame of a drawn cell in a row of sg13g2_stdcell, as the library draws its own cells
+# (measured on sg13g2_fill_1 and sg13g2_inv_1 of the pinned PDK): Metal1 rails 0.44 um tall
+# centred on the bottom and top edges, a substrate tie (p+ active 0.3 um tall in pSD) under
+# the ground rail and a well tie (n+ active) under the supply rail with contacts every
+# 0.48 um from x 0.16, the n-well from 1.75 to 4.17 um, pSD from 1.76 to 3.60 um. The bands:
+# n-channel active from 0.48 um (pSD.j from the tie's implant) to 1.44 um (NW.d); p-channel
+# from 2.06 um (NW.c, pSD.i) to 3.30 um (pSD.i).
+[devices.frame]
+rail_half = 220
+tie_activ_half = 150
+tie_contacts = [160, 480]
+substrate_implant = [70, 180]
+nwell = [240, 1750, 4170]
+p_implant = [70, 1760, 3600]
+n_band = [480, 1440]
+p_band = [2060, 3300]

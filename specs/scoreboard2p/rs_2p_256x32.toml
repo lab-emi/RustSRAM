@@ -1,0 +1,11 @@
+# Counterpart of the PDK's prebuilt RM_IHPSG13_2P_256x32_c2_bm_bist: 256 words of 32 bits, two read/write ports.
+# Words per row are our choice: 4 here (64 rows, 128 columns).
+name = "rs_2p_256x32"
+product = "sram"
+pdk = "ihp-sg13g2"
+words = 256
+width = 32
+ports = "2rw"
+column_mux = 4
+write_mask = "bit"
+chip_enable = true
