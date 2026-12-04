@@ -2,7 +2,10 @@
 """Reduced netlist of a macro: only the transistors that can influence a chosen set of output pins.
 
   cone_netlist.py --dut <prepared dir> --keep-pins A_DOUT_0,A_DOUT_63 --out <dir> --gate-cap <gatecap.json>
-                  [--supplies VDD,VDDARRAY] [--grounds VSS,SUB] [--analyze]
+                  [--keep-nodes n1,n2 | @file] [--supplies VDD,VDDARRAY] [--grounds VSS,SUB] [--analyze]
+
+--keep-nodes adds internal nodes to the start set (one name per line in @file): with the word lines of a memory
+and no pins, the result is the row decoder with everything that times it.
 
 Structure-agnostic (nothing is specific to one macro or to SRAM):
   * nodes are grouped into channel-connected components (CCC): two nodes are in one component if a MOS channel
@@ -52,7 +55,8 @@ def parse(path):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--dut', required=True)
-    ap.add_argument('--keep-pins', required=True)
+    ap.add_argument('--keep-pins', default='')
+    ap.add_argument('--keep-nodes', default='')
     ap.add_argument('--out')
     ap.add_argument('--gate-cap')
     ap.add_argument('--supplies', default='VDD,VDDARRAY')
@@ -67,6 +71,12 @@ def main():
     for p in keep_pins:
         if p not in pins:
             sys.exit('not a pin: ' + p)
+    if a.keep_nodes.startswith('@'):
+        keep_nodes = [n for n in open(a.keep_nodes[1:]).read().split() if n]
+    else:
+        keep_nodes = [n for n in a.keep_nodes.split(',') if n]
+    if not keep_pins and not keep_nodes:
+        sys.exit('nothing to keep: give --keep-pins or --keep-nodes')
     # nodes tied to a rail through resistors only are rails as well
     rails = set(supplies) | set(grounds)
     radj = collections.defaultdict(list)
@@ -108,8 +118,12 @@ def main():
             ndev[c] += 1
             if t[2] not in rails:
                 gates_of[c].add(t[2])
+    known = set(x for t in mos for x in t[1:4])
+    for n in keep_nodes:
+        if n not in known:
+            sys.exit('not a node of a transistor: ' + n)
     kept = set()
-    stack = [find(p) for p in keep_pins]
+    stack = [find(p) for p in keep_pins + keep_nodes]
     while stack:
         c = stack.pop()
         if c in kept:
@@ -124,7 +138,8 @@ def main():
         return x in rails or find(x) in kept
     keep_mos = [t for t in mos if any(x not in rails and find(x) in kept for x in (t[1], t[3]))]
     comp_sizes = sorted(ndev.values(), reverse=True)
-    info = dict(source=os.path.abspath(a.dut), keep_pins=keep_pins, mos_in=len(mos), mos_out=len(keep_mos),
+    info = dict(source=os.path.abspath(a.dut), keep_pins=keep_pins, keep_nodes=len(keep_nodes),
+                mos_in=len(mos), mos_out=len(keep_mos),
                 components=len(ndev), components_kept=sum(1 for c in kept if c in ndev),
                 largest_components=comp_sizes[:5], rail_nodes_through_resistors=len(rails) - len(supplies) - len(grounds))
     removed_out, kept_out = [], []

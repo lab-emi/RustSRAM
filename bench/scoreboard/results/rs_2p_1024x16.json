@@ -1,0 +1,358 @@
+{
+ "name": "rs_2p_1024x16",
+ "top": "rs_2p_1024x16",
+ "side": "compiled",
+ "words": 1024,
+ "bits": 16,
+ "ports": 2,
+ "word_lines": {
+  "total": 256,
+  "cells_per_word_line": [
+   130
+  ],
+  "active_in_stimulus": [
+   "n100118",
+   "n100357",
+   "n100600",
+   "n100641",
+   "n101544",
+   "n101944"
+  ],
+  "word_lines_per_row": 2.0,
+  "rows": [
+   0,
+   42,
+   127
+  ]
+ },
+ "netlists": {
+  "f4_slow": {
+   "cone": 57286,
+   "frozen": {
+    "rows": 256,
+    "frozen_cells": 4250,
+    "frozen": "pass",
+    "mos_out": 31786
+   }
+  },
+  "f4_typ": {
+   "cone": 57286,
+   "frozen": {
+    "rows": 256,
+    "frozen_cells": 4250,
+    "frozen": "pass",
+    "mos_out": 31786
+   }
+  },
+  "f2_typ": {
+   "cone": 34790,
+   "frozen": {
+    "rows": 256,
+    "frozen_cells": 2250,
+    "frozen": "pass",
+    "mos_out": 21290
+   }
+  }
+ },
+ "slow": {
+  "shortest_passing_ns": 6.85,
+  "longest_failing_ns": 6.7,
+  "points": [
+   {
+    "period_ns": 6.55,
+    "pass": false
+   },
+   {
+    "period_ns": 6.7,
+    "pass": false
+   },
+   {
+    "period_ns": 6.85,
+    "pass": true
+   },
+   {
+    "period_ns": 7.0,
+    "pass": true
+   },
+   {
+    "period_ns": 7.15,
+    "pass": true
+   },
+   {
+    "period_ns": 7.75,
+    "pass": true
+   },
+   {
+    "period_ns": 8.35,
+    "pass": true
+   },
+   {
+    "period_ns": 24.0,
+    "pass": true
+   }
+  ],
+  "clock_to_output_ns": 5.0382,
+  "relaxed_period_ns": 24
+ },
+ "typ": {
+  "relaxed_period_ns": 15,
+  "energy": {
+   "a": "bench/scoreboard/runs/rs_2p_1024x16_f2_typ/T15",
+   "b": "bench/scoreboard/runs/rs_2p_1024x16_f4_typ/T15",
+   "corner": "typ",
+   "period_ns": 15.0,
+   "kept_bits": [
+    2,
+    4
+   ],
+   "bits": 16,
+   "quantity": "energy_dyn_pj",
+   "both_pass": false,
+   "energy_window_contains_access": true,
+   "whole_macro_energy_pj": {
+    "read|read": {
+     "n": 5,
+     "mean": 92.601,
+     "min": 81.548,
+     "max": 99.451
+    },
+    "read|nop": {
+     "n": 1,
+     "mean": 49.161,
+     "min": 49.161,
+     "max": 49.161
+    },
+    "write|nop": {
+     "n": 1,
+     "mean": 46.424,
+     "min": 46.424,
+     "max": 46.424
+    },
+    "nop|write": {
+     "n": 1,
+     "mean": 41.875,
+     "min": 41.875,
+     "max": 41.875
+    },
+    "write|read": {
+     "n": 2,
+     "mean": 93.57,
+     "min": 93.214,
+     "max": 93.927
+    },
+    "read|write": {
+     "n": 2,
+     "mean": 89.923,
+     "min": 86.175,
+     "max": 93.672
+    },
+    "nop|nop": {
+     "n": 1,
+     "mean": 8.462,
+     "min": 8.462,
+     "max": 8.462
+    }
+   },
+   "per_cycle": [
+    {
+     "k": 0,
+     "op": "nop|nop",
+     "note": "",
+     "e_n1_pj": 2.1101,
+     "e_n2_pj": 2.2832,
+     "per_bit_pj": 0.0865,
+     "shared_pj": 1.937,
+     "whole_macro_pj": 3.3218
+    },
+    {
+     "k": 1,
+     "op": "nop|nop",
+     "note": "",
+     "e_n1_pj": 2.1032,
+     "e_n2_pj": 2.2725,
+     "per_bit_pj": 0.0846,
+     "shared_pj": 1.9339,
+     "whole_macro_pj": 3.2883
+    },
+    {
+     "k": 2,
+     "op": "read|read",
+     "note": "background",
+     "e_n1_pj": 21.6368,
+     "e_n2_pj": 31.7568,
+     "per_bit_pj": 5.06,
+     "shared_pj": 11.5168,
+     "whole_macro_pj": 92.4768
+    },
+    {
+     "k": 3,
+     "op": "read|nop",
+     "note": "background",
+     "e_n1_pj": 13.2078,
+     "e_n2_pj": 18.344,
+     "per_bit_pj": 2.5681,
+     "shared_pj": 8.0716,
+     "whole_macro_pj": 49.1612
+    },
+    {
+     "k": 4,
+     "op": "write|nop",
+     "note": "",
+     "e_n1_pj": 12.8544,
+     "e_n2_pj": 17.65,
+     "per_bit_pj": 2.3978,
+     "shared_pj": 8.0588,
+     "whole_macro_pj": 46.4236
+    },
+    {
+     "k": 5,
+     "op": "nop|write",
+     "note": "",
+     "e_n1_pj": 10.2159,
+     "e_n2_pj": 14.7386,
+     "per_bit_pj": 2.2614,
+     "shared_pj": 5.6932,
+     "whole_macro_pj": 41.8748
+    },
+    {
+     "k": 6,
+     "op": "write|read",
+     "note": "write and read in one cycle",
+     "e_n1_pj": 24.1565,
+     "e_n2_pj": 34.0218,
+     "per_bit_pj": 4.9326,
+     "shared_pj": 14.2912,
+     "whole_macro_pj": 93.2136
+    },
+    {
+     "k": 7,
+     "op": "read|read",
+     "note": "two reads in one cycle",
+     "e_n1_pj": 23.892,
+     "e_n2_pj": 34.3771,
+     "per_bit_pj": 5.2425,
+     "shared_pj": 13.4069,
+     "whole_macro_pj": 97.2877
+    },
+    {
+     "k": 8,
+     "op": "read|write",
+     "note": "every cell flips",
+     "e_n1_pj": 23.9315,
+     "e_n2_pj": 33.8944,
+     "per_bit_pj": 4.9814,
+     "shared_pj": 13.9686,
+     "whole_macro_pj": 93.6718
+    },
+    {
+     "k": 9,
+     "op": "read|read",
+     "note": "",
+     "e_n1_pj": 24.4862,
+     "e_n2_pj": 35.1954,
+     "per_bit_pj": 5.3546,
+     "shared_pj": 13.777,
+     "whole_macro_pj": 99.4506
+    },
+    {
+     "k": 10,
+     "op": "write|read",
+     "note": "",
+     "e_n1_pj": 23.8665,
+     "e_n2_pj": 33.8751,
+     "per_bit_pj": 5.0043,
+     "shared_pj": 13.8579,
+     "whole_macro_pj": 93.9267
+    },
+    {
+     "k": 11,
+     "op": "read|read",
+     "note": "",
+     "e_n1_pj": 21.6699,
+     "e_n2_pj": 31.7513,
+     "per_bit_pj": 5.0407,
+     "shared_pj": 11.5885,
+     "whole_macro_pj": 92.2397
+    },
+    {
+     "k": 12,
+     "op": "nop|nop",
+     "note": "MEN=0 with WEN=1 must not write",
+     "e_n1_pj": 4.732,
+     "e_n2_pj": 5.2648,
+     "per_bit_pj": 0.2664,
+     "shared_pj": 4.1992,
+     "whole_macro_pj": 8.4616
+    },
+    {
+     "k": 13,
+     "op": "read|write",
+     "note": "write-through on port 1",
+     "e_n1_pj": 19.0694,
+     "e_n2_pj": 28.6559,
+     "per_bit_pj": 4.7932,
+     "shared_pj": 9.4829,
+     "whole_macro_pj": 86.1749
+    },
+    {
+     "k": 14,
+     "op": "read|read",
+     "note": "both ports read the same word",
+     "e_n1_pj": 20.1666,
+     "e_n2_pj": 28.9354,
+     "per_bit_pj": 4.3844,
+     "shared_pj": 11.3978,
+     "whole_macro_pj": 81.5482
+    }
+   ]
+  },
+  "energy_method": "untied netlist, every output kept (the whole macro), typical corner: the run did not complete (wall-clock limit?), so not a result; RUSTSRAM_RUN_TIMEOUT raises the limit",
+  "energy_from_cones_pj": {
+   "read|read": 92.601,
+   "read|nop": 49.161,
+   "write|nop": 46.424,
+   "nop|write": 41.875,
+   "write|read": 93.57,
+   "read|write": 89.923,
+   "nop|nop": 8.462
+  }
+ },
+ "leakage": {
+  "method": "Static power of the whole macro at the typical and the fast corner, clock stopped after the stimulus:\nDC operating points of the two reduced netlists from the final state of their relaxed runs, extended\nlinearly to every bit, plus what the frozen cells no longer draw (core_leakage).",
+  "corners": {
+   "typ": {
+    "kept_2_uw": 506.8908,
+    "kept_4_uw": 0.40947359999999994,
+    "per_bit_slice_uw": -253.24066320000003,
+    "reduced_all_bits_uw": -3038.4784848000004,
+    "cell_core_pw": 28.490939999999995,
+    "cells": 16640,
+    "cells_with_core": 390,
+    "cells_frozen": 16250,
+    "total_uw": -3038.0155070250003
+   },
+   "fast": {
+    "kept_2_uw": 0.56730168,
+    "kept_4_uw": 3746.5560000000005,
+    "per_bit_slice_uw": 1872.9943491600002,
+    "reduced_all_bits_uw": 26222.48818992,
+    "cell_core_pw": 56.608107600000004,
+    "cells": 16640,
+    "cells_with_core": 390,
+    "cells_frozen": 16250,
+    "total_uw": 26223.408071668502
+   }
+  }
+ },
+ "outline_um": [
+  636.96,
+  226.865
+ ],
+ "area_um2": 144503.93,
+ "column_mux": 8,
+ "differences_from_prebuilt": [
+  "no BIST interface",
+  "no write-through: the output keeps its value during a write (the write-through cycle of the prebuilt stimulus is left out)",
+  "no write-through: the write-through of the prebuilt stimulus is a write here"
+ ]
+}

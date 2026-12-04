@@ -1,6 +1,8 @@
 # RustSRAM development plan
 
-Written 2026-11-10. This is a plan: nothing in it is implemented yet.
+Written 2026-11-10. Revised 2026-11-12: the plan covers IHP SG13G2 only; the
+phases for SKY130, GF180MCU and other PDKs were removed. Current benchmark and release
+evidence is in [Benchmarks](benchmarks.md).
 
 ## Goal
 
@@ -9,8 +11,8 @@ From one specification it writes a register file or an SRAM macro with every
 view a digital flow needs (GDS, LEF, SPICE netlist, Verilog model, Liberty),
 and it reruns its own checks whenever the PDK changes.
 
-The long-term target is every open PDK that can be taped out. The first phase
-is IHP SG13G2.
+This plan covers one PDK, IHP SG13G2, and ends when the work below is done
+for it. Other PDKs are not part of it.
 
 ## What a compiled macro claims
 
@@ -101,8 +103,7 @@ point decides part of the plan and is confirmed again in phase 0.
   checked yet.
 - The open KLayout DRC deck exempts shapes under the `SRAM` marker layer
   (25/0) from part of the logic rules, and the LVS deck has SRAM helpers. A
-  bitcell drawn to tighter rules is therefore checkable with open tools, which
-  is not the case for SKY130.
+  bitcell drawn to tighter rules is therefore checkable with open tools.
 - DRC (including antenna and density) and LVS run in KLayout.
 - The ngspice models of the low-voltage MOS devices come with corner and
   mismatch libraries.
@@ -211,14 +212,8 @@ configuration their ports correspond to (read from their views in phase 0).
 Exit: a tagged release of the reference set, and one RustEDA RTL-to-GDS run
 that uses it.
 
-### 2. SKY130 and GF180MCU
-
-SKY130 has foundry bitcells and open decks that do not cover them fully;
-GF180MCU has prebuilt macros only. Register files port first on both.
-
-### 3. Other open PDKs
-
-As they gain decks and models that allow the same claims.
+The plan is complete when the exits of 0, 1A, 1B, 1C and 1D are met for
+SG13G2.
 
 ## Risks
 

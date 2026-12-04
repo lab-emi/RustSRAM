@@ -1,0 +1,1 @@
+[{"op": "nop"}, {"op": "nop"}, {"op": "read", "addr": 0}, {"op": "read", "addr": 255}, {"op": "read", "addr": 85}, {"op": "nop"}]

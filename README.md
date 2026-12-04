@@ -1,14 +1,111 @@
-# RustSRAM
+<p align="center">
+  <img src="docs/assets/rustsram-wordmark.svg" alt="RustSRAM — IHP SG13G2 SRAM &amp; register-file compiler" width="360">
+</p>
 
-Memory compiler of [RustEDA](https://github.com/lab-emi/RustEDA): register
-files and SRAM macros for open PDKs, with GDS, LEF, SPICE, Verilog and Liberty
-views, checked again on every PDK update.
+<p align="center">
+  <strong>Clean-room, pure-Rust SRAM and multi-port register-file compiler for open PDKs.</strong><br>
+  94/94 1P &amp; 58/58 2P wins vs. IHP SG13G2 prebuilt macros · 0 losses · Drawn transistor-level periphery · GDS, LEF, SPICE, Verilog &amp; multi-corner Liberty<br><br>
+  <a href="https://lab-emi.github.io/RustSRAM/">Documentation</a> ·
+  <a href="https://lab-emi.github.io/RustEDA/modules/rustsram/">RustEDA Docs</a> ·
+  <a href="https://github.com/lab-emi/RustEDA">RustEDA Suite</a> ·
+  <a href="docs/benchmarks.md">Benchmarks</a> ·
+  <a href="docs/scoreboard.md">1P Scoreboard</a> ·
+  <a href="docs/scoreboard_2p.md">2P Scoreboard</a> ·
+  <a href="LICENSE">Apache-2.0</a>
+</p>
 
-**Status: planning.** Nothing is implemented yet. The first target is IHP
-SG13G2; see the [development plan](docs/development-plan.md).
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/rustsram-banner.svg">
+  <img src="docs/assets/rustsram-banner.gif" alt="RustSRAM pipeline: TOML memory specifications and IHP SG13G2 PDK kits feed array tiling, drawn transistor-level periphery, detailed routing, and KLayout/ngspice verification to emit GDS, LEF, SPICE, Verilog, and Liberty views" width="1200">
+</picture>
 
-A compiled macro will claim clean DRC and LVS with the PDK's open decks and
-correct post-layout simulation. It will not claim silicon; use at your own
-risk.
+## Why RustSRAM
 
-[Apache-2.0](LICENSE)
+Open-source silicon flows typically depend on a fixed catalog of prebuilt SRAM hard macros (which lock designers into a handful of aspect ratios and pinouts) or synthesize register files as sea-of-gates flip-flops that burn excess area and wirelength. **RustSRAM** compiles arbitrary single-port (`1rw`), dual-port (`2rw`), simple two-port (`1r1w`) SRAMs and multi-port (`NrMw`) register files directly on **IHP SG13G2** in pure Rust:
+
+- **Beats IHP SG13G2 Prebuilt Macros Across Every Measured Metric (0 Losses)**: Under identical flat Magic capacitance extraction and IHP PSP103 `ngspice` simulation, RustSRAM's drawn transistor-level periphery wins **94 / 94** measured single-port metrics across 16 sizes (`64×64` to `4096×16`) and **58 / 58** measured two-port metrics across all 10 prebuilt sizes (`64×22` to `1024×32`): **−2.7% to −39.3%** smaller area, **−8.8% to −42.2%** shorter slow-corner cycle time, **−4.7% to −38.9%** lower read energy, **−3.3% to −56.9%** lower write energy, and **−5.6% to −53.9%** lower leakage.
+- **Drawn Transistor-Level Periphery on Bitcell Pitch**: Synthesizes custom DRC/LVS-clean transistor layouts (`rs_pm` bitline precharge/mux, `rs_rm` NMOS write drivers, `rs_sa` dual-rail self-timed sense amplifiers, `rs_rep4`/`rs_rep8` replica timing columns) directly on the bitcell array pitch—eliminating the area and power overhead of standard-cell peripheries.
+- **Smaller Register Files Than Synthesized Logic**: Compiled multi-port register files cut macro outline area by **4.3% to 32.5%** (`0.675×` at `32×32 2r1w`) and cell area by **14.3% to 37.7%** compared against `RustSys` synthesis (assuming 65% utilization) across every tested spec `≥ 128` bits.
+- **Adversarially Verified Physical & Functional Signoff**: All **26 / 26** drawn scoreboard macros (16 single-port + 10 two-port) pass all five KLayout PDK decks (`main` 579 rules, `maximal` 265 rules, `antenna` 31 rules, `density`, and strict-port `LVS`) with **100% defect-control rejection**. All **14** reference macros pass all **8** `rustsram release` gates, and two compiled `1024×32` macros closed the full `RustEDA` Ibex RTL-to-GDS flow (`114/114` steps, 0 DRC/antenna, device-for-device LVS, 0 TT/SS timing violations).
+- **Daemonless `RustEDA` Workspace Contract**: Shares `rusteda-workspace` from `RustEDA-Common` with `--base-rev` optimistic concurrency, `rusteda.v1` JSON envelopes, and SHA-256 manifests pinning every PDK file, tool version, view, and gate verdict.
+
+---
+
+## Scoreboard Summary vs. IHP SG13G2 Prebuilt Macros
+
+All measurements use the identical extraction (`magic` flat, C-only), simulator (`ngspice` + PSP103), corners (`slow`/`typ`/`fast`), and stimulus harness in [`bench/scoreboard/`](bench/scoreboard/). Compiled read/write energy comes from the **untied whole-macro netlist**. Smaller is better everywhere; unmeasured cells are reported honestly as `unverified`.
+
+| Scoreboard | Measured Better | Equal / Worse | Unverified | Area Delta | Slow Cycle Delta | Read / Write Energy Delta | Typ / Fast Leakage Delta | KLayout DRC+LVS |
+| --- | ---: | ---: | ---: | --- | --- | --- | --- | --- |
+| **[1P SRAM (16 sizes, `64×64`–`4096×16`)](docs/scoreboard.md)** | **94 / 94** | **0 / 0** | 14 | **−2.7% to −34.2%** | **−8.8% to −42.2%** | **−10.1% to −38.9%** / **−3.3% to −42.2%** | **−6.8% to −34.6%** / **−5.6% to −33.1%** | **16 / 16 PASS** (80/80 gates) |
+| **[2P SRAM (10 sizes, `64×22`–`1024×32`)](docs/scoreboard_2p.md)** | **58 / 58** | **0 / 0** | 2 | **−9.2% to −39.3%** | **−13.0% to −40.0%** | **−4.7% to −38.9%** / **−12.8% to −56.9%** | **−8.0% to −53.6%** / **−7.1% to −53.9%** | **10 / 10 PASS** (50/50 gates) |
+
+### Selected Single-Port & Two-Port Macro Comparisons (RustSRAM / Prebuilt)
+
+| Macro | Area (µm²) | Slow Cycle (ns) | Read Energy (pJ) | Write Energy (pJ) | Typ Leakage (µW) | Compile Time (M6) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **1P `64×64`** | **33,230** / 50,489 (−34.2%) | **5.00** / 5.60 (−10.7%) | **20.41** / 28.89 (−29.4%) | **21.57** / 37.31 (−42.2%) | **0.427** / 0.599 (−28.8%) | **1.1 s** |
+| **1P `512×32`** | **70,502** / 79,720 (−11.6%) | **5.20** / 7.00 (−25.7%) | **17.34** / 24.58 (−29.5%) | **23.47** / 29.49 (−20.4%) | **0.580** / 0.719 (−19.3%) | **9.0 s** |
+| **1P `1024×32`** | **136,442** / 140,183 (−2.7%) | **5.80** / 7.95 (−27.0%) | **27.23** / 31.86 (−14.5%) | **37.02** / 38.28 (−3.3%) | **1.016** / 1.186 (−14.3%) | **16.7 s**¹ |
+| **1P `1024×64`** | **245,723** / 263,946 (−6.9%) | **6.80** / 7.95 (−14.5%) | **36.39** / 59.54 (−38.9%) | **54.21** / 72.58 (−25.3%) | **2.126** / 2.280 (−6.8%) | — |
+| **1P `4096×8`** | **131,966** / 146,413 (−9.9%) | **7.60** / 9.60 (−20.8%) | **17.99** / 23.84 (−24.5%) | **24.84** / 28.12 (−11.7%) | **1.083** / 1.225 (−11.5%) | — |
+| **2P `64×32`** | **32,320** / 52,621 (−38.6%) | **4.65** / 5.70 (−18.4%) | **10.31** / 16.88 (−38.9%) | **9.52** / 22.07 (−56.9%) | **0.293** / 0.628 (−53.4%) | **0.6 s** |
+| **2P `512×32`** | **134,873** / 150,650 (−10.5%) | **4.95** / 7.35 (−32.7%) | **20.82** / 28.29 (−26.4%) | **24.63** / 32.99 (−25.3%) | **1.183** / 1.379 (−14.2%) | **1.8 s** |
+| **2P `1024×32`** | **239,991** / 264,167 (−9.2%) | **5.95** / 8.25 (−27.9%) | `unverified` / 38.41 | `unverified` / 43.31 | **2.097** / 2.279 (−8.0%) | **2.1 s** |
+
+¹ Timed on `specs/sram_1024x32_mux4_bit_ce.toml` (`393.12 × 338.10 µm`, 4 words/row, Ibex macro slot). See [Benchmarks & Verification Receipts](docs/benchmarks.md) for register-file vs. `RustSys` tables, all 14 released macros, and full verification logs.
+
+---
+
+## Architecture & Crate Graph
+
+| Crate | Responsibility |
+| --- | --- |
+| `rustsram-spec` | Declarative TOML memory specs (`1rw`, `2rw`, `NrMw`, bit/byte masks, mux, chip enable), SHA-256 release manifests, and `rusteda.v1` JSON schemas. |
+| `rustsram-tech` | Pinned IHP SG13G2 technology rules, metal/via stacks, integer-nanometer geometry primitives, and 43-file PDK SHA-256 binding check. |
+| `rustsram-cells` | PDK standard-cell & SRAM bitcell kit ingestion, parametric GDSII device generator, and drawn periphery cells (`rs_pm`, `rs_rm`, `rs_sa`, `rs_rep4`, `rs_rep8`). |
+| `rustsram-gen` | Architectural netlist synthesis, array/periphery floorplanning & placement, negotiation-based multi-layer detailed router, and power-grid generation. |
+| `rustsram-views` | Hierarchical GDSII streamout, abstract LEF with exact pin/OBS geometry, SPICE/CDL netlists, and behavioural + gate-level Verilog emission. |
+| `rustsram-char` | `ngspice` characterization engine generating `typ` / `slow` / `fast` NLDM Liberty files (setup/hold, clock-to-Q, dynamic energy, leakage, pin capacitance). |
+| `rustsram-verify` | Automated adversarial verification harness: KLayout DRC (`main`, `maximal`, `antenna`, `density`), strict-port LVS, Magic extraction, Icarus Verilog equivalence, and defect-control injection. |
+| `rustsram-cli` | Unified `rustsram` CLI (`init`, `compile`, `verify`, `characterise`, `release`, `status`) on `rusteda-workspace`. |
+
+See [Architecture](docs/architecture.md), [Drawn Periphery](docs/drawn-periphery.md), and [CLI & Workspace Guide](docs/cli.md).
+
+---
+
+## Quick Start
+
+Requires Rust `1.100.0`, an installed IHP SG13G2 PDK (`RUSTSRAM_PDK_ROOT`), and for verification/characterization: `klayout`, `magic`, `ngspice`, and `iverilog`.
+
+```sh
+# Build the release CLI
+cargo build --release -p rustsram-cli
+
+# Point to your IHP SG13G2 PDK checkout
+export RUSTSRAM_PDK_ROOT=/path/to/ihp-sg13g2
+
+# Initialize a revisioned workspace and compile a 1024x32 single-port SRAM
+./target/release/rustsram init --workspace .work/ws
+./target/release/rustsram compile --workspace .work/ws --base-rev rev0 \
+  --spec specs/sram_1024x32_mux4_bit_ce.toml
+
+# Run all 8 verification & characterization gates and package a release
+./target/release/rustsram release --workspace .work/ws --base-rev rev1 \
+  --macro sram_1024x32_mux4_bit_ce --out .work/releases
+
+# Run offline unit tests (no PDK required)
+cargo test --workspace
+```
+
+---
+
+## Honest Scope & Known Limits
+
+- **PDK scope**: Production compilation, verification, and release gates target **IHP SG13G2**. An early GF180MCU 7T 5V0 tech binding (`tech/gf180mcu-7t5v0.toml`) is parked and unverified.
+- **Large-macro limits**: Untied whole-macro SPICE energy remains `unverified` for `1P 4096×16` and `2P 1024×32`, and full SPICE timing/energy remain `unverified` for `2048×64` and `8192×32`. `2048×64` (131 kbit) compiles cleanly in `45.1 s` (`−5.0%` area vs. prebuilt) and passes DRC `main`, `antenna`, and `density`, but KLayout deep-mode `sg13g2_maximal.drc` stalled on the 131k-bit array. `8192×32` routes with standard-cell periphery at mux 16 (`−1.4%` area vs. prebuilt) but currently fails routing with drawn periphery at mux 8 due to row-decoder congestion.
+- **Not foundry silicon signoff**: Verification uses open-source IHP KLayout decks, Magic extraction, `ngspice` (PSP103), and Icarus Verilog without silicon tapeout qualification.
+
+## License
+
+Apache-2.0 — see [LICENSE](LICENSE). External PDKs, prebuilt reference macros, rule decks, and verification tools retain their own licenses and are invoked strictly as black-box inputs.

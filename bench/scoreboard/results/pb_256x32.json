@@ -1,0 +1,464 @@
+{
+ "name": "pb_256x32",
+ "top": "RM_IHPSG13_1P_256x32_c2_bm_bist",
+ "side": "prebuilt",
+ "words": 256,
+ "bits": 32,
+ "word_lines": {
+  "total": 128,
+  "cells_per_word_line": [
+   64
+  ],
+  "active_in_stimulus": [
+   "n10226",
+   "n10249",
+   "n10797",
+   "n11360",
+   "n13481",
+   "n1356"
+  ],
+  "word_lines_per_row": 2.0
+ },
+ "netlists": {
+  "f4_slow": {
+   "cone": 9520,
+   "frozen": {
+    "rows": 128,
+    "frozen_cells": 976,
+    "frozen": "pass",
+    "mos_out": 5616
+   }
+  },
+  "f4_typ": {
+   "cone": 9520,
+   "frozen": {
+    "rows": 128,
+    "frozen_cells": 976,
+    "frozen": "pass",
+    "mos_out": 5616
+   }
+  },
+  "f2_typ": {
+   "cone": 5986,
+   "frozen": {
+    "rows": 128,
+    "frozen_cells": 488,
+    "frozen": "pass",
+    "mos_out": 4034
+   }
+  }
+ },
+ "slow": {
+  "shortest_passing_ns": 5.6,
+  "longest_failing_ns": null,
+  "points": [
+   {
+    "period_ns": 5.6,
+    "pass": true
+   },
+   {
+    "period_ns": 5.7,
+    "pass": true
+   },
+   {
+    "period_ns": 5.9,
+    "pass": true
+   },
+   {
+    "period_ns": 6.1,
+    "pass": true
+   },
+   {
+    "period_ns": 14.0,
+    "pass": true
+   }
+  ],
+  "clock_to_output_ns": 5.5545,
+  "relaxed_period_ns": 14
+ },
+ "typ": {
+  "relaxed_period_ns": 9,
+  "energy": {
+   "a": "bench/scoreboard/runs/pb_256x32_f2_typ/T9",
+   "b": "bench/scoreboard/runs/pb_256x32_f4_typ/T9",
+   "corner": "typ",
+   "period_ns": 9.0,
+   "kept_bits": [
+    2,
+    4
+   ],
+   "bits": 32,
+   "quantity": "energy_dyn_pj",
+   "both_pass": true,
+   "energy_window_contains_access": true,
+   "whole_macro_energy_pj": {
+    "read": {
+     "n": 9,
+     "mean": 19.122,
+     "min": 17.408,
+     "max": 20.487
+    },
+    "write": {
+     "n": 5,
+     "mean": 23.8,
+     "min": 21.813,
+     "max": 25.374
+    },
+    "nop": {
+     "n": 1,
+     "mean": 0.621,
+     "min": 0.621,
+     "max": 0.621
+    },
+    "wthru": {
+     "n": 1,
+     "mean": 28.423,
+     "min": 28.423,
+     "max": 28.423
+    }
+   },
+   "per_cycle": [
+    {
+     "k": 0,
+     "op": "nop",
+     "note": "",
+     "e_n1_pj": 0.2001,
+     "e_n2_pj": 0.2003,
+     "per_bit_pj": 0.0001,
+     "shared_pj": 0.1999,
+     "whole_macro_pj": 0.2031
+    },
+    {
+     "k": 1,
+     "op": "nop",
+     "note": "",
+     "e_n1_pj": 0.197,
+     "e_n2_pj": 0.197,
+     "per_bit_pj": 0.0,
+     "shared_pj": 0.197,
+     "whole_macro_pj": 0.197
+    },
+    {
+     "k": 2,
+     "op": "read",
+     "note": "background",
+     "e_n1_pj": 4.2968,
+     "e_n2_pj": 5.2484,
+     "per_bit_pj": 0.4758,
+     "shared_pj": 3.3452,
+     "whole_macro_pj": 18.5708
+    },
+    {
+     "k": 3,
+     "op": "read",
+     "note": "background",
+     "e_n1_pj": 5.6017,
+     "e_n2_pj": 6.5737,
+     "per_bit_pj": 0.486,
+     "shared_pj": 4.6297,
+     "whole_macro_pj": 20.1817
+    },
+    {
+     "k": 4,
+     "op": "read",
+     "note": "background",
+     "e_n1_pj": 5.3989,
+     "e_n2_pj": 6.302,
+     "per_bit_pj": 0.4515,
+     "shared_pj": 4.4958,
+     "whole_macro_pj": 18.9454
+    },
+    {
+     "k": 5,
+     "op": "write",
+     "note": "",
+     "e_n1_pj": 7.518,
+     "e_n2_pj": 8.6429,
+     "per_bit_pj": 0.5624,
+     "shared_pj": 6.3931,
+     "whole_macro_pj": 24.3915
+    },
+    {
+     "k": 6,
+     "op": "write",
+     "note": "",
+     "e_n1_pj": 7.5572,
+     "e_n2_pj": 8.6845,
+     "per_bit_pj": 0.5636,
+     "shared_pj": 6.4299,
+     "whole_macro_pj": 24.4667
+    },
+    {
+     "k": 7,
+     "op": "write",
+     "note": "",
+     "e_n1_pj": 7.2113,
+     "e_n2_pj": 8.2608,
+     "per_bit_pj": 0.5248,
+     "shared_pj": 6.1618,
+     "whole_macro_pj": 22.9538
+    },
+    {
+     "k": 8,
+     "op": "read",
+     "note": "",
+     "e_n1_pj": 5.6536,
+     "e_n2_pj": 6.6009,
+     "per_bit_pj": 0.4737,
+     "shared_pj": 4.7063,
+     "whole_macro_pj": 19.8631
+    },
+    {
+     "k": 9,
+     "op": "read",
+     "note": "every output toggles",
+     "e_n1_pj": 5.7476,
+     "e_n2_pj": 6.7302,
+     "per_bit_pj": 0.4913,
+     "shared_pj": 4.765,
+     "whole_macro_pj": 20.4866
+    },
+    {
+     "k": 10,
+     "op": "read",
+     "note": "",
+     "e_n1_pj": 5.3866,
+     "e_n2_pj": 6.2898,
+     "per_bit_pj": 0.4516,
+     "shared_pj": 4.4834,
+     "whole_macro_pj": 18.9346
+    },
+    {
+     "k": 11,
+     "op": "write",
+     "note": "bit mask",
+     "e_n1_pj": 7.3481,
+     "e_n2_pj": 8.3124,
+     "per_bit_pj": 0.4822,
+     "shared_pj": 6.3838,
+     "whole_macro_pj": 21.8126
+    },
+    {
+     "k": 12,
+     "op": "read",
+     "note": "",
+     "e_n1_pj": 3.8779,
+     "e_n2_pj": 4.7799,
+     "per_bit_pj": 0.451,
+     "shared_pj": 2.9759,
+     "whole_macro_pj": 17.4079
+    },
+    {
+     "k": 13,
+     "op": "write",
+     "note": "every cell flips",
+     "e_n1_pj": 7.7397,
+     "e_n2_pj": 8.9153,
+     "per_bit_pj": 0.5878,
+     "shared_pj": 6.5641,
+     "whole_macro_pj": 25.3737
+    },
+    {
+     "k": 14,
+     "op": "read",
+     "note": "",
+     "e_n1_pj": 3.8706,
+     "e_n2_pj": 4.7789,
+     "per_bit_pj": 0.4542,
+     "shared_pj": 2.9623,
+     "whole_macro_pj": 17.4951
+    },
+    {
+     "k": 15,
+     "op": "nop",
+     "note": "MEN=0 with WEN=1 must not write",
+     "e_n1_pj": 0.6199,
+     "e_n2_pj": 0.62,
+     "per_bit_pj": 0.0,
+     "shared_pj": 0.6198,
+     "whole_macro_pj": 0.6214
+    },
+    {
+     "k": 16,
+     "op": "read",
+     "note": "not written by disabled cycle",
+     "e_n1_pj": 5.4344,
+     "e_n2_pj": 6.4195,
+     "per_bit_pj": 0.4926,
+     "shared_pj": 4.4493,
+     "whole_macro_pj": 20.2109
+    },
+    {
+     "k": 17,
+     "op": "wthru",
+     "note": "write-through",
+     "e_n1_pj": 8.4971,
+     "e_n2_pj": 9.8255,
+     "per_bit_pj": 0.6642,
+     "shared_pj": 7.1687,
+     "whole_macro_pj": 28.4231
+    }
+   ]
+  }
+ },
+ "leakage": {
+  "method": "Static power of the whole macro at the typical and the fast corner, clock stopped after the stimulus:\nDC operating points of the two reduced netlists from the final state of their relaxed runs, extended\nlinearly to every bit, plus what the frozen cells no longer draw (core_leakage).",
+  "corners": {
+   "typ": {
+    "kept_2_uw": 0.08390956032,
+    "kept_4_uw": 0.10221201072,
+    "per_bit_slice_uw": 0.0091512252,
+    "reduced_all_bits_uw": 0.35844631632,
+    "cell_core_pw": 16.027307999999998,
+    "cells": 8192,
+    "cells_with_core": 384,
+    "cells_frozen": 7808,
+    "total_uw": 0.48358753718400005
+   },
+   "fast": {
+    "kept_2_uw": 0.132077343816,
+    "kept_4_uw": 0.15909417189600003,
+    "per_bit_slice_uw": 0.013508414040000003,
+    "reduced_all_bits_uw": 0.5373297650160002,
+    "cell_core_pw": 30.1959636,
+    "cells": 8192,
+    "cells_with_core": 384,
+    "cells_frozen": 7808,
+    "total_uw": 0.7730998488048001
+   }
+  }
+ },
+ "outline_um": [
+  416.64,
+  118.78
+ ],
+ "area_um2": 49488.5,
+ "liberty": {
+  "slow_1p08V_125C": {
+   "file": "$RUSTSRAM_PDK_ROOT/libs.ref/sg13g2_sram/lib/RM_IHPSG13_1P_256x32_c2_bm_bist_slow_1p08V_125C.lib",
+   "area_um2": 49488.4992,
+   "cell_leakage_power_nw": 653.2941,
+   "nom_voltage": 1.08,
+   "nom_temperature": 125.0,
+   "cell_rise_ns": 5.1582,
+   "cell_rise_table_range_ns": [
+    5.1263,
+    5.4353
+   ],
+   "cell_fall_ns": 5.0451,
+   "cell_fall_table_range_ns": [
+    5.0161,
+    5.2995
+   ],
+   "rise_transition_ns": 0.0693,
+   "rise_transition_table_range_ns": [
+    0.056,
+    0.2335
+   ],
+   "fall_transition_ns": 0.0535,
+   "fall_transition_table_range_ns": [
+    0.0428,
+    0.1751
+   ],
+   "table_point": {
+    "input_transition_ns": 0.04,
+    "load_pf": 0.005
+   },
+   "min_pulse_width_ns": 0.4,
+   "clock_internal_power_pj": {
+    "!A_MEN & !A_WEN & !A_REN": 0.0,
+    "!A_MEN & A_WEN & !A_REN": 0.4981,
+    "A_MEN & A_WEN & !A_REN": 28.0075,
+    "A_MEN & A_WEN & A_REN": 30.3621,
+    "A_MEN & !A_WEN & A_REN": 21.9513,
+    "!A_MEN & !A_WEN & A_REN": 0.3219,
+    "!A_MEN & A_WEN & A_REN": 1.0771,
+    "A_MEN & !A_WEN & !A_REN": 0.0
+   }
+  },
+  "fast_1p32V_m55C": {
+   "file": "$RUSTSRAM_PDK_ROOT/libs.ref/sg13g2_sram/lib/RM_IHPSG13_1P_256x32_c2_bm_bist_fast_1p32V_m55C.lib",
+   "area_um2": 49488.4992,
+   "cell_leakage_power_nw": 234.7971,
+   "nom_voltage": 1.32,
+   "nom_temperature": -55.0,
+   "cell_rise_ns": 1.8909,
+   "cell_rise_table_range_ns": [
+    1.8757,
+    2.0015
+   ],
+   "cell_fall_ns": 1.8557,
+   "cell_fall_table_range_ns": [
+    1.8415,
+    1.9547
+   ],
+   "rise_transition_ns": 0.0264,
+   "rise_transition_table_range_ns": [
+    0.0206,
+    0.0955
+   ],
+   "fall_transition_ns": 0.0221,
+   "fall_transition_table_range_ns": [
+    0.017,
+    0.0644
+   ],
+   "table_point": {
+    "input_transition_ns": 0.04,
+    "load_pf": 0.005
+   },
+   "min_pulse_width_ns": 0.12,
+   "clock_internal_power_pj": {
+    "!A_MEN & !A_WEN & !A_REN": 0.0,
+    "!A_MEN & A_WEN & !A_REN": 0.6783,
+    "A_MEN & A_WEN & !A_REN": 41.2558,
+    "A_MEN & A_WEN & A_REN": 46.5325,
+    "A_MEN & !A_WEN & A_REN": 34.0312,
+    "!A_MEN & !A_WEN & A_REN": 0.4087,
+    "!A_MEN & A_WEN & A_REN": 1.3353,
+    "A_MEN & !A_WEN & !A_REN": 0.0
+   }
+  },
+  "typ_1p20V_25C": {
+   "file": "$RUSTSRAM_PDK_ROOT/libs.ref/sg13g2_sram/lib/RM_IHPSG13_1P_256x32_c2_bm_bist_typ_1p20V_25C.lib",
+   "area_um2": 49488.4992,
+   "cell_leakage_power_nw": 99.0077,
+   "nom_voltage": 1.2,
+   "nom_temperature": 25.0,
+   "cell_rise_ns": 3.0675,
+   "cell_rise_table_range_ns": [
+    3.05,
+    3.25
+   ],
+   "cell_fall_ns": 3.0045,
+   "cell_fall_table_range_ns": [
+    2.9889,
+    3.1702
+   ],
+   "rise_transition_ns": 0.0426,
+   "rise_transition_table_range_ns": [
+    0.0326,
+    0.1492
+   ],
+   "fall_transition_ns": 0.0333,
+   "fall_transition_table_range_ns": [
+    0.0254,
+    0.1039
+   ],
+   "table_point": {
+    "input_transition_ns": 0.04,
+    "load_pf": 0.005
+   },
+   "min_pulse_width_ns": 0.21,
+   "clock_internal_power_pj": {
+    "!A_MEN & !A_WEN & !A_REN": 0.0,
+    "!A_MEN & A_WEN & !A_REN": 0.5036,
+    "A_MEN & A_WEN & !A_REN": 33.4496,
+    "A_MEN & A_WEN & A_REN": 37.728,
+    "A_MEN & !A_WEN & A_REN": 26.006,
+    "!A_MEN & !A_WEN & A_REN": 0.3024,
+    "!A_MEN & A_WEN & A_REN": 1.1356,
+    "A_MEN & !A_WEN & !A_REN": 0.0
+   }
+  }
+ }
+}

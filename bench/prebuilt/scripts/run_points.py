@@ -5,10 +5,11 @@
                 [--idle-ns 0] [--ops file.json] [--timeout 14400] [--mem 16G] [gen options passed through after --]
 
 Each period gets <out>/T<period>/ with tb.spice, tb.log, tb.raw, final.ic, result.json.  A run that already has a
-result.json is not repeated.  The summary (<out>/summary.json) lists, per period, pass/fail, failing cycles,
+result.json of a completed simulation is not repeated.  The summary (<out>/summary.json) lists, per period, pass/fail, failing cycles,
 worst clock-to-output and the wall-clock time and peak memory of the simulation.
 Shortest passing period = the smallest period P such that P and every larger period that was run pass.
 """
+import shutil
 import argparse, concurrent.futures as cf, json, os, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -16,7 +17,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 def one(cfg, corner, period, out, idle, ops, timeout, mem, extra, tb='sram_tb.py'):
     d = os.path.join(out, 'T%g' % period)
-    if not os.path.exists(os.path.join(d, 'result.json')):
+    res = os.path.join(d, 'result.json')
+    # A simulation that did not run to its end is not a result: it was stopped from outside (a campaign that was
+    # interrupted leaves such directories) or ran out of its limits. It is run again, once per call.
+    if os.path.exists(res) and not json.load(open(res)).get('completed', False):
+        shutil.rmtree(d)
+    if not os.path.exists(res):
         cmd = [sys.executable, os.path.join(HERE, tb), 'gen', '--cfg', cfg, '--corner', corner,
                '--period', str(period), '--out', d, '--idle-ns', str(idle)] + (['--ops', ops] if ops else []) + extra
         subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)

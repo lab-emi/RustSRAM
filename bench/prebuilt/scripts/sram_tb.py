@@ -31,6 +31,9 @@ import argparse, collections, json, os, random, re, struct, sys
 
 CORNERS = {'slow': ('mos_ss', 1.08, 125.0), 'typ': ('mos_tt', 1.20, 25.0), 'fast': ('mos_ff', 1.32, -55.0)}
 PDK = os.path.expanduser(os.environ.get('PDK_ROOT', '~/pdks/ihp-open-pdk') + '/ihp-sg13g2')
+# A wall-clock stamp in the simulator log (seconds with a fraction). `date +%s.%N` is GNU only; perl is on every host.
+# No quotes and no parentheses: the simulator's `shell` command strips quotes before the shell sees them.
+STAMP = 'shell perl -MTime::HiRes=time -le print+time'
 
 
 # ----------------------------------------------------------------------------- netlist structure
@@ -96,6 +99,53 @@ def find_rows(dut_path, pairs, supplies, ground='VSS'):
     for g, cells in gates.items():
         rows[find(g)] |= cells
     return {k: sorted(v) for k, v in rows.items()}
+
+
+def reference_cells(dut_dir, pairs, names, supplies, ground='VSS'):
+    """Indices into pairs of the cells whose pass transistors reach a declared reference bitline, and the declared
+    names the netlist does not have (their cells stay in the check, which can then only fail): a node, grouped
+    through the resistors of the netlist, whose name before preparation (nodemap.tsv: prepared name, original
+    name) is one of `names`. The reference columns of a compiled macro time its accesses and hold no data; the
+    drawn periphery pulls both bitlines of one of them, which writes its cell on the active row either way."""
+    want = set(names)
+    nodes, found = set(), set()
+    for line in open(os.path.join(dut_dir, 'nodemap.tsv')):
+        t = line.rstrip('\n').split('\t')
+        if len(t) >= 2 and t[1] in want:
+            nodes.add(t[0])
+            found.add(t[1])
+    missing = sorted(want - found)
+    store = {}
+    for i, (a, b, sig) in enumerate(pairs):
+        store[a] = i
+        store[b] = i
+    rails = set(supplies) | {ground}
+    parent = {}
+
+    def find(x):
+        while parent.get(x, x) != x:
+            parent[x] = parent.get(parent[x], parent[x])
+            x = parent[x]
+        return x
+    access = []
+    dut_path = os.path.join(dut_dir, 'dut.spice')
+    for line in open(dut_path):
+        c = line[:1]
+        if c == 'R':
+            t = line.split()
+            ra, rb = find(t[1]), find(t[2])
+            if ra != rb:
+                parent[max(ra, rb)] = min(ra, rb)
+        elif c in 'NX':
+            t = line.split()
+            d, g, s_, model = t[1], t[2], t[3], t[5]
+            if 'pmos' in model or model.startswith('plv'):
+                continue
+            for x, y in ((d, s_), (s_, d)):
+                if x in store and y not in store and y not in rails and g not in store:
+                    access.append((store[x], y))
+    ref = set(find(n) for n in nodes)
+    return sorted(set(i for i, bl in access if find(bl) in ref)), missing
 
 
 # ----------------------------------------------------------------------------- stimulus
@@ -337,6 +387,11 @@ def gen(a):
     for (x, y, sig) in pairs:
         ics.append('.ic v(xdut.%s)=0 v(xdut.%s)=%g' % (x.lower(), y.lower(), vdd))
     rows = find_rows(os.path.join(dutdir, 'dut.spice'), pairs, tuple(supplies))
+    # Cells of declared reference columns (compiled macros): kept in the circuit and the initial state, left out
+    # of the internal check of stored data.
+    ref_cells, ref_missing = (reference_cells(dutdir, pairs, cfg['reference_bitlines'], tuple(supplies))
+                              if cfg.get('reference_bitlines') else ([], []))
+    ref_cells = set(ref_cells)
     wl_nodes = sorted(rows)
     extra = [s for s in (a.save.split(',') if a.save else []) if s] + ['xdut.' + w.lower() for w in wl_nodes]
     frozen_wl = []
@@ -356,15 +411,18 @@ def gen(a):
         L.append('.option gmin=%g' % a.gmin)
     for s in supplies:
         L.append('V%s vdd_%s 0 %g' % (s.lower(), s.lower(), vdd))
-    L.append('Vtiehi tiehi 0 %g' % vdd)
+    tiehi = bool(cfg.get('tie_high'))                # a source on a node nothing else touches aborts ngspice with KLU
+    if tiehi:
+        L.append('Vtiehi tiehi 0 %g' % vdd)
     L += src + loads
     L.append('xdut ' + ' '.join(conn[p] for p in pins) + ' ' + top)
     L += ics
     for s in supplies:
         L.append('.ic v(vdd_%s)=%g' % (s.lower(), vdd))
-    L.append('.ic v(tiehi)=%g' % vdd)
+    if tiehi:
+        L.append('.ic v(tiehi)=%g' % vdd)
     saves = ['v(%s)' % n for pm in pmeta for n in [pm['clk']] + pm['douts']] + ['i(v%s)' % s.lower() for s in supplies] + \
-            ['i(vtiehi)'] + ['v(%s)' % e for e in extra]
+            (['i(vtiehi)'] if tiehi else []) + ['v(%s)' % e for e in extra]
     L.append('.save ' + ' '.join(saves))
     tran = 'tran %gp %gn 0 %gp uic' % (a.tstep_ps, tend, a.tmax_ps)
     # stop/resume at every rising edge: a wall-clock stamp goes to tb.log and the waveforms so far to tb.raw,
@@ -374,17 +432,19 @@ def gen(a):
     stops = ['%.6gn' % x for x in tk[1:] if x < tend - 1e-6]
     L += ['.control', 'pre_osdi %s/libs.tech/ngspice/osdi/psp103.osdi' % PDK,
           'set num_threads=%d' % a.threads, 'set filetype=binary',
-          'shell date +%s.%N', 'stop when time > %.6gn' % tk[0], tran,
+          STAMP, 'stop when time > %.6gn' % tk[0], tran,
           'foreach tt ' + ' '.join(stops), '  delete all', '  stop when time > $tt',
-          '  shell date +%s.%N', '  write tb.raw', '  resume', 'end',
-          'delete all', 'shell date +%s.%N', 'write tb.raw', 'resume', 'shell date +%s.%N',
+          '  ' + STAMP, '  write tb.raw', '  resume', 'end',
+          'delete all', STAMP, 'write tb.raw', 'resume', STAMP,
           'write tb.raw', 'wrnodev final.ic', 'rusage time', 'quit', '.endc', '.end']
     open(os.path.join(a.out, 'tb.spice'), 'w').write('\n'.join(L) + '\n')
     meta = dict(cfg=os.path.abspath(a.cfg), macro=top, dut=dutdir, corner=a.corner, lib=lib, vdd=vdd, temp=temp,
                 period_ns=T, setup_frac=sf, slew_ns=slew, load_pf=a.load_pf, idle_ns=a.idle_ns, t0_ns=t0, tk_ns=tk, tend_ns=tend,
                 ops=ops, words=words, bits=bits, mux=mux, supplies=supplies, douts=pmeta[0]['douts'], ports=pmeta,
                 pairs=len(pairs), pair_signatures={str(k): v for k, v in sigcount.items()},
-                bitcell_pairs=[[x.lower(), y.lower()] for (x, y, sig) in pairs if sig == cellsig],
+                bitcell_pairs=[[x.lower(), y.lower()] for i, (x, y, sig) in enumerate(pairs)
+                               if sig == cellsig and i not in ref_cells],
+                reference_cells=len(ref_cells), reference_bitlines_missing=ref_missing,
                 word_lines={w.lower(): len(rows[w]) for w in wl_nodes}, frozen_word_lines=frozen_wl,
                 reduced=(dict(kind='cone', keep_pins=cone['keep_pins'], mos=cone['mos_out'], mos_whole=cone['mos_in'])
                          if cone else None),
@@ -571,8 +631,14 @@ def check(a):
                                  if len(ever) < len(wl) else None)
     fz = [w for w in meta.get('frozen_word_lines', []) if 'v(xdut.%s)' % w in col]
     if meta.get('frozen_word_lines'):
-        fmax = max(float(d[:, col['v(xdut.%s)' % w]].max()) for w in fz) if fz else None
+        # From the first clock edge on: before it the run settles from all nodes at 0 V (UIC), and word lines move
+        # with the supplies of their drivers (0.24 V on a prebuilt macro at the typical corner). That bump is
+        # reported; a frozen row is wrong only if its word line moves while the memory is operated.
+        run = t >= tk[0] - w0
+        fmax = max(float(d[run, col['v(xdut.%s)' % w]].max()) for w in fz) if fz else None
+        fstart = max(float(d[~run, col['v(xdut.%s)' % w]].max()) for w in fz) if fz and (~run).any() else None
         res['frozen_word_lines'] = dict(n=len(meta['frozen_word_lines']), watched=len(fz), max_v=fmax,
+                                        max_v_before_first_cycle=fstart,
                                         quiet=bool(fz and len(fz) == len(meta['frozen_word_lines']) and fmax < 0.1 * vdd))
     # supply energy
     isum = np.zeros(len(t))
@@ -651,6 +717,9 @@ def check(a):
         if fv:
             internal = dict(bitcell_pairs=len(meta['bitcell_pairs']), not_at_rails=bad, flipped=flipped,
                             predicted_flips=pred, ok=bool(bad == 0 and pred is not None and flipped == pred))
+            if meta.get('reference_cells') or meta.get('reference_bitlines_missing'):
+                internal['reference_cells_left_out'] = meta.get('reference_cells', 0)
+                internal['reference_bitlines_missing'] = meta.get('reference_bitlines_missing', [])
             if bad == 0 and pred is None:
                 # the stimulus writes a word it never read before: the flip count cannot be predicted from the pins
                 internal['ok'] = None
@@ -705,8 +774,19 @@ def check(a):
 
 
 def leak(a):
-    """DC operating point with all inputs at their final levels, node set from final.ic of a finished run."""
+    """DC operating point with all inputs at their final levels, node set from final.ic of a finished run
+    (leak.spice). With --hold-ns, instead a transient of that length from the final state (.ic, uic), every input at
+    its final level, and the mean supply currents over its last tenth (leak_hold.spice: `meas` lines named
+    `hold_v<supply>`).
+
+    Why the hold: a .nodeset only starts the DC solution, which may then settle elsewhere. On the reduced netlists
+    of the prebuilt 2P 1024x16 / 1024x32 and of rs_2p_1024x32d10 at typical it settled in a state that draws
+    110 uA per kept bit (hundreds of nodes rail to rail from their nodeset): read current, not leakage. A 10 us
+    hold stays in the run's state and settles: on healthy points it gave the DC currents within 0.1 % (prebuilt
+    2P 512x32 and rs_2p_512x32d10, f4, typical; 2 us was still 4 % above), and 0.38 / 0.43 uA where the DC point
+    gave 220 / 184 uA. Starting the DC solution from the hold's end is no cure: it broke a healthy point."""
     meta = json.load(open(os.path.join(a.dir, 'tb.json')))
+    hold = getattr(a, 'hold_ns', None)
     tb = open(os.path.join(a.dir, 'tb.spice')).read().split('\n')
     out = []
     for l in tb:
@@ -724,17 +804,27 @@ def leak(a):
         # only nodes inside the macro: a top-level node that sees nothing but its voltage source has no matrix
         # diagonal, and ngspice with KLU aborts on a .nodeset for it
         if m and m.group(1).lower().startswith('v(xdut.'):
-            ns.append('.nodeset %s=%s' % (m.group(1), m.group(2)))
+            ns.append('.%s %s=%s' % ('ic' if hold else 'nodeset', m.group(1), m.group(2)))
     out += ns
     # Nodes that only see capacitors (floating layout shapes: 13,132 of the 42,491 nodes of the 64x64 macro) make
     # the DC matrix singular.  rshunt puts 1e15 ohm from every node to ground: on a netlist without such nodes the
     # supply currents change by 0.004 % (runs/leak_rshunt_check: cone netlist with and without).
     out.append('.option rshunt=1e15')
-    sup = ' '.join('i(v%s)' % s.lower() for s in meta['supplies'])
-    out += ['.control', 'pre_osdi %s/libs.tech/ngspice/osdi/psp103.osdi' % PDK, 'op',
-            'print %s i(vtiehi)' % sup, 'wrnodev leak_op.ic', 'rusage time', 'quit', '.endc', '.end']
-    open(os.path.join(a.dir, 'leak.spice'), 'w').write('\n'.join(out) + '\n')
-    print('wrote %s/leak.spice (%d nodesets)' % (a.dir, len(ns)))
+    sups = [s.lower() for s in meta['supplies']] + (['tiehi'] if any(l.startswith('Vtiehi ') for l in tb) else [])
+    if hold:
+        name = 'leak_hold.spice'
+        out.append('.save ' + ' '.join('i(v%s)' % s for s in sups))
+        out += ['.control', 'pre_osdi %s/libs.tech/ngspice/osdi/psp103.osdi' % PDK, 'set num_threads=1',
+                'tran 100p %gn 0 %gn uic' % (hold, max(1.0, hold / 100.0))]
+        out += ['meas tran hold_v%s avg i(v%s) from=%gn to=%gn' % (s, s, 0.9 * hold, hold) for s in sups]
+        out += ['wrnodev leak_hold.ic', 'rusage time', 'quit', '.endc', '.end']
+    else:
+        name = 'leak.spice'
+        out += ['.control', 'pre_osdi %s/libs.tech/ngspice/osdi/psp103.osdi' % PDK, 'op',
+                'print %s' % ' '.join('i(v%s)' % s for s in sups),
+                'wrnodev leak_op.ic', 'rusage time', 'quit', '.endc', '.end']
+    open(os.path.join(a.dir, name), 'w').write('\n'.join(out) + '\n')
+    print('wrote %s/%s (%d %s)' % (a.dir, name, len(ns), 'initial conditions' if hold else 'nodesets'))
 
 
 def main():
@@ -767,6 +857,7 @@ def main():
     c.add_argument('--dir', required=True)
     lk = sub.add_parser('leak')
     lk.add_argument('--dir', required=True)
+    lk.add_argument('--hold-ns', type=float, help='a transient of this length from the final state, not the DC point')
     a = ap.parse_args()
     {'gen': gen, 'check': check, 'leak': leak}[a.cmd](a)
 

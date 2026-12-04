@@ -1,0 +1,41 @@
+{
+ "name": "RM_IHPSG13_1P_256x8_c3_bm_bist",
+ "dut": "../runs/1p256x8_cone4_{corner}_dut",
+ "words": 256,
+ "bits": 8,
+ "mux": 3,
+ "ports": [
+  {
+   "clk": "A_CLK",
+   "men": "A_MEN",
+   "wen": "A_WEN",
+   "ren": "A_REN",
+   "addr": "A_ADDR_{i}",
+   "din": "A_DIN_{i}",
+   "bm": "A_BM_{i}",
+   "dout": "A_DOUT_{i}"
+  }
+ ],
+ "tie_high": [
+  "A_DLY"
+ ],
+ "tie_low_regex": "^A_BIST_",
+ "supplies": [
+  "VDD",
+  "VDDARRAY"
+ ],
+ "grounds": [
+  "VSS",
+  "SUB"
+ ],
+ "liberty": {},
+ "verilog": {
+  "files": [
+   "~/pdks/ihp-open-pdk/ihp-sg13g2/libs.ref/sg13g2_sram/verilog/RM_IHPSG13_1P_256x8_c3_bm_bist.v",
+   "~/pdks/ihp-open-pdk/ihp-sg13g2/libs.ref/sg13g2_sram/verilog/RM_IHPSG13_1P_core_behavioral_bm_bist.v"
+  ],
+  "defines": [
+   "FUNCTIONAL"
+  ]
+ }
+}

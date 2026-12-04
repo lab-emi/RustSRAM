@@ -1,0 +1,85 @@
+site_name: RustSRAM
+site_description: "Clean-room memory compiler for open PDKs: register files and single/two-port SRAM macros with GDS, LEF, SPICE, Verilog, and Liberty views."
+site_url: https://lab-emi.github.io/RustSRAM/
+repo_url: https://github.com/lab-emi/RustSRAM
+repo_name: lab-emi/RustSRAM
+edit_uri: edit/main/docs/
+copyright: RustSRAM contributors · Apache-2.0
+docs_dir: .
+site_dir: ../.work/docs-site
+exclude_docs: |
+  /mkdocs.yml
+  /requirements.txt
+strict: true
+theme:
+  name: material
+  language: en
+  logo: assets/rustsram-logo.svg
+  favicon: assets/favicon.svg
+  font: false
+  palette:
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-7
+        name: Switch to light mode
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-4
+        name: Switch to dark mode
+  features:
+    - navigation.tabs
+    - navigation.tabs.sticky
+    - navigation.sections
+    - navigation.indexes
+    - navigation.top
+    - navigation.footer
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - toc.follow
+plugins:
+  - search
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
+extra_css:
+  - stylesheets/rusteda.css
+validation:
+  nav:
+    omitted_files: info
+    not_found: warn
+  links:
+    not_found: warn
+    anchors: warn
+nav:
+  - Overview: index.md
+  - Architecture: architecture.md
+  - Drawn Periphery: drawn-periphery.md
+  - CLI & Workspace: cli.md
+  - Benchmarks:
+      - Summary & Releases: benchmarks.md
+      - 1P SRAM Scoreboard: scoreboard.md
+      - 2P SRAM Scoreboard: scoreboard_2p.md
+      - Standard-Cell Baselines:
+          - 1P Standard-Cell: scoreboard_standard_cell.md
+          - 2P Standard-Cell: scoreboard_2p_standard_cell.md
+  - Reference:
+      - Phase 0 PDK Facts: phase0.md
+      - Development Plan: development-plan.md

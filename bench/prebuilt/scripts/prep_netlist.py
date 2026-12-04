@@ -93,7 +93,7 @@ def main():
     ap.add_argument('--cmin', type=float, default=0.0, help='fF')
     ap.add_argument('--short-res', type=float, default=0.0, help='ohm')
     ap.add_argument('--models', default=os.path.expanduser(
-        '~/pdks/ihp-open-pdk/ihp-sg13g2/libs.tech/ngspice/models/sg13g2_moslv_parm.lib'))
+        os.environ.get('PDK_ROOT', '~/pdks/ihp-open-pdk') + '/ihp-sg13g2/libs.tech/ngspice/models/sg13g2_moslv_parm.lib'))
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
 
