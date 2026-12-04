@@ -182,6 +182,24 @@ fn stop(child: &mut Child) {
     let _ = child.wait();
 }
 
+/// Returns `systemd-run` when a user systemd session is active and can enforce a non-zero
+/// cgroup memory scope; otherwise `None`, falling back to process-group RSS polling.
+fn systemd_run_for(limits: Limits) -> Option<PathBuf> {
+    if limits.memory_mib == 0 {
+        return None;
+    }
+    let systemd = which("systemd-run")?;
+    let systemctl = which("systemctl")?;
+    let active = Command::new(systemctl)
+        .args(["--user", "is-active", "--quiet", "default.target"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    active.then_some(systemd)
+}
+
 /// Runs `tool args…` in `cwd` with the given limits, writing its output to `log`.
 pub fn run(
     tool: &str,
@@ -196,7 +214,7 @@ pub fn run(
         source,
     };
     let file = std::fs::File::create(log).map_err(io)?;
-    let mut command = match which("systemd-run") {
+    let mut command = match systemd_run_for(limits) {
         Some(systemd) => {
             let mut command = Command::new(systemd);
             command.args(["--user", "--scope", "-q"]);
