@@ -30,9 +30,14 @@ fn an_sram_is_characterised_at_three_corners() {
     let pdk_root = PathBuf::from(std::env::var("RUSTSRAM_PDK_ROOT").expect("RUSTSRAM_PDK_ROOT"));
     let tech = Tech::load(&root().join("tech/ihp-sg13g2.toml")).unwrap();
     let cells = LeafLibrary::load_stdcells(&tech, &pdk_root).unwrap();
-    let kit = KitLibrary::load(&tech, &pdk_root).unwrap();
     let name = std::env::var("RUSTSRAM_CHAR_SPEC").unwrap_or_else(|_| "sram_64x8_mux4".into());
     let spec = MemorySpec::from_file(&root().join(format!("specs/{name}.toml"))).unwrap();
+    let kit_ports = if spec.ports == rustsram_spec::Ports::Rw1 {
+        1
+    } else {
+        2
+    };
+    let kit = KitLibrary::load_for(&tech, &pdk_root, kit_ports).unwrap();
     let critical = std::env::var("RUSTSRAM_CHAR_CRITICAL").is_ok();
     let sram = build(&spec, &tech, SramOptions::default()).unwrap();
     let m = implement_sram(sram, &tech, &cells, &kit, &PhysicalOptions::default()).unwrap();

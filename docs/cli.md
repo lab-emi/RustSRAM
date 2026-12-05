@@ -61,7 +61,7 @@ rustsram characterize \
 ```
 
 Key flags:
-- `--whole-macro` / `--critical-path`: override the automatic 12,000-transistor critical-path reduction threshold.
+- `--whole-macro` / `--critical-path`: override the automatic 12,000-transistor critical-path reduction threshold (supported across `1rw`, `2rw`, and `1r1w` SRAMs).
 - `--no-period-scan`: derive minimum period from single-run recovery instead of scanning shorter periods.
 - `--scan-parallel <N>`: parallel periods per corner during period scanning (default `4`).
 - `--period-ps <ps>`, `--simulation-timeout-s <s>`, `--scratch <dir>`, `--keep-scratch`.
@@ -82,7 +82,7 @@ rustsram verify \
 Key flags:
 - `--skip-simulation`: run physical + logic gates only (leaves simulation & model agreement `unverified`).
 - `--cycles <N>` (default `3000`), `--circuit-cycles <N>` (default `24`), `--every-word`, `--mismatch-samples <N>`.
-- `--whole-macro` / `--critical-path`, `--period-ps <ps>`, `--simulation-timeout-s <s>`.
+- `--whole-macro` / `--critical-path` (supported for `1rw`, `2rw`, and `1r1w` SRAMs), `--period-ps <ps>`, `--simulation-timeout-s <s>`.
 
 Exit codes follow `rusteda.v1`: `0` = all release checks passed with controls rejected; non-zero = failed verdict or inconclusive (`unverified` blockers remain).
 

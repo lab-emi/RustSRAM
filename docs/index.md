@@ -64,7 +64,7 @@ hide:
 
 - **Adversarial Verification Built In**
 
-    Every check — KLayout DRC (`main`, `maximal`, `antenna`, `density`), strict-port LVS, Icarus Verilog equivalence, and post-layout `ngspice` simulation — pairs the clean macro with an injected defect control that must fail.
+    Every check — KLayout DRC (`main`, `maximal`, `antenna`, `density`), strict-port LVS, Icarus Verilog equivalence, and 5-corner post-layout `ngspice` simulation (including critical-path reduction across `1rw`, `2rw`, and `1r1w` within `≤ 1.3%` of whole-macro timing) — pairs the clean macro with an injected defect control that must fail. Verified across 26/26 scoreboard macros and 10/10 non-official OOD dimensions.
 
     [Benchmarks &amp; Receipts →](benchmarks.md)
 

@@ -104,9 +104,10 @@ enum Command {
         /// Leave out the circuit simulation; its checks stay unverified.
         #[arg(long)]
         skip_simulation: bool,
-        /// Simulate the whole macro, whatever its size. Without this, an SRAM above about
-        /// 12,000 transistors is simulated on its critical path: the rows of the addressed
-        /// words and three bit slices, which the check states.
+        /// Simulate the whole macro, whatever its size. Without this, an SRAM (`1rw`,
+        /// `2rw`, or `1r1w`) above about 12,000 transistors is simulated on its critical
+        /// path: the rows of the addressed words and up to four bit slices, which the
+        /// check states.
         #[arg(long, conflicts_with = "critical_path")]
         whole_macro: bool,
         /// Simulate the critical path of an SRAM even if the macro is small.

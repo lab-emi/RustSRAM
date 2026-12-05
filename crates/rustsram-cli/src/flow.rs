@@ -435,16 +435,7 @@ fn sram_probe(
 ) -> Result<SramProbe, FlowError> {
     let io = |e: std::io::Error| FlowError::Failed(e.to_string());
     let mut observe = sram::observed_nets(gate_design);
-    // The critical path is described for one port; a memory with two is simulated whole.
-    let one_port = spec.ports == rustsram_spec::Ports::Rw1;
-    if !one_port && critical == Some(true) {
-        return Err(FlowError::Failed(format!(
-            "{}: the critical path of a memory with two ports is not implemented; it is simulated whole",
-            spec.name
-        )));
-    }
-    let reduce =
-        one_port && critical.unwrap_or(transistor_estimate(gate_design) > CRITICAL_PATH_ABOVE);
+    let reduce = critical.unwrap_or(transistor_estimate(gate_design) > CRITICAL_PATH_ABOVE);
     // For the energy: every bit and the addressed rows (the periphery of a bit is what an
     // access drives; a netlist of a few bits cannot be extended to the word, see
     // `rustsram_char::sram::characterise`).

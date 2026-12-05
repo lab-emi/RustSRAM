@@ -104,7 +104,39 @@ Every drawn SRAM scoreboard macro was verified through all five KLayout PDK deck
 
 ---
 
-## 5. Full Release Suite (14 Reference Macros, 8/8 Checks) & Ibex 1D Closure
+## 5. Out-of-Distribution (OOD) Generalization & Multi-Port Critical-Path Verification
+
+Beyond the fixed IHP SG13G2 prebuilt catalog sizes, a 10-macro out-of-distribution (OOD) suite exercises non-official depths, odd bitwidths (`13`, `15`, `17`, `19`, `36`), non-power-of-two register-file depth (`24`), every column-mux factor (`1`, `2`, `4`, `8`), bit/byte write masks, chip enable, drawn and standard-cell peripheries, and every supported port mode (`1rw`, `2rw`, `1r1w`, `3r1w`).
+
+All **10 / 10** OOD macros passed all five KLayout physical signoff decks (`drc_main` 579 rules, `drc_maximal` 265 rules, `drc_antenna` 31 rules, `drc_density`, strict-port `lvs`) and Icarus Verilog gate-level `logic` equivalence (including 5 scattered-delay runs) with **100% defect-control rejection**. One representative macro from each SRAM port mode (`1rw`, `2rw`, and `1r1w`) additionally passed **5-corner (`typ`, `slow`, `fast`, `sf`, `fs`) post-layout Magic + PSP103 `ngspice` `--critical-path` simulation** (`--mismatch-samples 0`, defect control rejected); the remaining 7 OOD macros were checked with `--skip-simulation` (`simulation` remains `unverified`).
+
+| Macro | Configuration | Dimensions (µm) | Area (µm², µm²/b) | Cells / Nets / Layers (Rounds) | Compile (M6) | Signoff Verdict |
+| --- | --- | ---: | ---: | --- | ---: | --- |
+| `ood_1p_128x13_mux4` | `1rw`, 128×13, mux 4, bit mask, CE (drawn) | 178.08 × 69.72 | 12,416 (7.46) | 443 / 516 / 3L (50r) | 0.67 s | **7/7 PASS** (5-corner SPICE: `660/660`, ctrl rejected) |
+| `ood_1p_256x19_mux4` | `1rw`, 256×19, mux 4 (drawn) | 245.76 × 107.52 | 26,424 (5.43) | 614 / 698 / 4L (10r) | 133.5 s | **6/6 PASS** (`simulation` unverified) |
+| `ood_1p_128x32_mux4` | `1rw`, 128×32, mux 4, byte mask, CE (drawn) | 391.68 × 65.94 | 25,827 (6.31) | 834 / 974 / 4L (47r) | 8.81 s | **6/6 PASS** (`simulation` unverified) |
+| `ood_1p_64x128_mux2` | `1rw`, 64×128, mux 2, byte mask (drawn) | 757.44 × 81.06 | 61,398 (7.49) | 2,319 / 2,853 / 3L (20r) | 1.58 s | **6/6 PASS** (`simulation` unverified) |
+| `ood_1p_512x36_mux4` | `1rw`, 512×36, mux 4, bit mask (drawn) | 445.92 × 179.34 | 79,971 (4.34) | 1,184 / 1,373 / 4L (26r) | 322.3 s | **6/6 PASS** (`simulation` unverified) |
+| `ood_1p_2048x16_mux8` | `1rw`, 2048×16, mux 8 (drawn) | 393.12 × 322.98 | 126,970 (3.87) | 1,119 / 1,194 / 4L (45r) | 547.3 s | **6/6 PASS** (logic `--cycles 200`, `2,247` samples) |
+| `ood_1p_128x6_mux1` | `1rw`, 128×6, mux 1 (stdcell) | 50.40 × 198.24 | 9,991 (13.01) | 428 / 443 / 3L (6r) | 0.30 s | **6/6 PASS** (`simulation` unverified) |
+| `ood_2p_128x15_mux4` | `2rw`, 128×15, mux 4, bit mask (drawn) | 322.56 × 87.55 | 28,239 (14.71) | 970 / 1,134 / 4L (16r) | 0.97 s | **7/7 PASS** (5-corner SPICE: `26,788 → 4,422` MOS, `1,040/1,040`, `8` words, ctrl rejected) |
+| `ood_1r1w_256x16_mux4` | `1r1w`, 256×16, mux 4, byte mask, CE | 338.40 × 128.95 | 43,635 (10.65) | 1,192 / 1,230 / 4L (22r) | 1.11 s | **7/7 PASS** (5-corner SPICE: `51,772 → 4,950` MOS, `600/600`, `10` words, ctrl rejected) |
+| `ood_rf_24x17_3r1w` | `regfile`, 24×17, `3r1w`, reg read, CE | 280.80 × 115.08 | 32,315 (79.20) | 2,023 / 2,067 / 3L (96r) | 3.31 s | **6/6 PASS** (`simulation` unverified) |
+
+### Critical-Path vs. Whole-Macro Timing Parity (`2rw` & `1r1w`)
+
+Critical-path netlist reduction keeps up to four bit slices (`0`, `W/3`, `2W/3`, `W−1`) plus the addressed rows across every port, tying off unused wordlines and replacing pruned transistors with measured corner-specific off-state and gate capacitances. Verified by `cargo test --release -p rustsram-verify --test sram_reduction -- --ignored` across all five corners (`slow`, `typ`, `fast`, `sf`, `fs`, 5% tolerance):
+
+| Macro (Port Mode) | Devices (Whole → Critical) | Samples (Whole / Critical) | `slow` `t_cd` / `rec` Delta | `typ` `t_cd` / `rec` Delta | `fast` `t_cd` / `rec` Delta | `sf` / `fs` Max Delta | Max Abs Error |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `sram2p_64x8_mux4` (`2rw`, drawn) | 9,250 → 3,298 (**2.80×**) | 1,600 / 600 (0 diff) | −0.68% / −0.36% | −0.77% / −0.51% | −0.74% / −0.55% | −0.78% / −0.77% | **0.78%** (≤ 5%) |
+| `sram1r1w_64x8_mux4` (`1r1w`) | 9,906 → 3,282 (**3.02×**) | 800 / 300 (0 diff) | −1.02% / −0.21% | −1.09% / −0.19% | −0.51% / +0.14% | −0.74% / −1.28% | **1.28%** (≤ 5%) |
+
+On larger OOD macros, reduction scales further: `ood_2p_128x15_mux4` (`2rw`) reduces **26,788 → 4,422** transistors (**6.06×**, `slow` `t_cd = 3.40 ns`, `rec = 6.58 ns`), and `ood_1r1w_256x16_mux4` (`1r1w`) reduces **51,772 → 4,950** transistors (**10.46×**, `slow` `t_cd = 4.51 ns`, `rec = 7.57 ns`).
+
+---
+
+## 6. Full Release Suite (14 Reference Macros, 8/8 Checks) & Ibex 1D Closure
 
 All 14 reference macros in `specs/` completed `rustsram release`, emitting all 9 views (GDS, LEF, CDL, behavioural Verilog, gate Verilog, 3 Liberty corners, SHA-256 manifest) and passing all **8 release gates** (`drc_main`, `drc_maximal`, `drc_antenna`, `drc_density`, `lvs`, `logic`, `simulation`, `model_agreement`) with every defect control rejected:
 
@@ -115,7 +147,7 @@ All 14 reference macros in `specs/` completed `rustsram release`, emitting all 9
 
 ---
 
-## 6. Release Compile Throughput (Apple M6, 12 Cores)
+## 7. Release Compile Throughput (Apple M6, 12 Cores)
 
 End-to-end `rustsram compile` wall time (placement, detailed routing, GDSII, LEF, SPICE/CDL, Verilog):
 
@@ -139,7 +171,7 @@ End-to-end `rustsram compile` wall time (placement, detailed routing, GDSII, LEF
 
 ---
 
-## 7. Honest Scope & Known Limits
+## 8. Honest Scope & Known Limits
 
 - **IHP SG13G2 production focus**: Current verification and release gates cover IHP SG13G2 (`ihp-sg13g2`). An exploratory GF180MCU 7T 5V0 technology file (`tech/gf180mcu-7t5v0.toml`) is parked and unverified.
 - **Large-macro SPICE & routing boundaries**: Whole-macro untied SPICE energy remains `unverified` for `1P 4096×16` (148k MOS) and `2P 1024×32` (160k MOS), and full SPICE characterization remains `unverified` for `2048×64` and `8192×32`. `2048×64` passes DRC main/antenna/density but stalled in KLayout deep-mode `maximal.drc`. `8192×32` compiles with standard-cell periphery at mux 16, not yet with drawn periphery at mux 8.

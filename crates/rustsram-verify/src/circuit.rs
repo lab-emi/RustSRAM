@@ -250,31 +250,58 @@ pub fn words_checked(spec: &MemorySpec, vectors: &Vectors) -> BTreeSet<u32> {
     let input = |name: &str| vectors.inputs.iter().position(|n| n == name);
     let mut words = BTreeSet::new();
     if spec.product == Product::Sram {
-        // One port: a cycle reads when the memory is enabled and `WE` is low, and its word
-        // is compared when the model defines every output bit afterwards.
-        let address: Vec<usize> = (0..org.addr_bits)
-            .filter_map(|b| input(&format!("ADDR[{b}]")))
-            .collect();
-        let (Some(we), true) = (input("WE"), address.len() == org.addr_bits as usize) else {
-            return words;
+        // Every port that reads: `""` for `1rw`, `A_`/`B_` for `2rw`, `R_` for `1r1w`.
+        // A cycle reads when the port is enabled and (if it also writes) its `WE` is low,
+        // and its word is compared when the model defines every live output bit of that
+        // port afterwards.
+        let readers: &[(&str, bool)] = match spec.ports {
+            rustsram_spec::Ports::Rw1 => &[("", true)],
+            rustsram_spec::Ports::Rw2 => &[("A_", true), ("B_", true)],
+            rustsram_spec::Ports::ReadWrite { .. } => &[("R_", false)],
         };
-        let ce = input("CE");
-        // Outputs that are compared at all: on a critical path, the ones that are kept.
-        let live: Vec<usize> = (0..vectors.outputs.len())
-            .filter(|j| vectors.cycles.iter().any(|(_, outs)| outs[*j].is_some()))
-            .collect();
-        for (ins, outs) in &vectors.cycles {
-            if !ins[we]
-                && ce.is_none_or(|i| ins[i])
-                && !live.is_empty()
-                && live.iter().all(|j| outs[*j].is_some())
-            {
-                let word = address
-                    .iter()
-                    .enumerate()
-                    .fold(0u32, |w, (b, i)| w | (u32::from(ins[*i]) << b));
-                if word < spec.words {
-                    words.insert(word);
+        for &(prefix, has_we) in readers {
+            let address: Vec<usize> = (0..org.addr_bits)
+                .filter_map(|b| input(&format!("{prefix}ADDR[{b}]")))
+                .collect();
+            if address.len() != org.addr_bits as usize {
+                continue;
+            }
+            let we = if has_we {
+                let Some(idx) = input(&format!("{prefix}WE")) else {
+                    continue;
+                };
+                Some(idx)
+            } else {
+                None
+            };
+            let ce = input(&format!("{prefix}CE"));
+            let out_prefix = format!("{prefix}DOUT[");
+            // Outputs of this port that are compared at all: on a critical path, the kept ones.
+            let live: Vec<usize> = vectors
+                .outputs
+                .iter()
+                .enumerate()
+                .filter(|(j, o)| {
+                    o.starts_with(&out_prefix)
+                        && vectors.cycles.iter().any(|(_, outs)| outs[*j].is_some())
+                })
+                .map(|(j, _)| j)
+                .collect();
+            if live.is_empty() {
+                continue;
+            }
+            for (ins, outs) in &vectors.cycles {
+                if we.is_none_or(|i| !ins[i])
+                    && ce.is_none_or(|i| ins[i])
+                    && live.iter().all(|j| outs[*j].is_some())
+                {
+                    let word = address
+                        .iter()
+                        .enumerate()
+                        .fold(0u32, |w, (b, i)| w | (u32::from(ins[*i]) << b));
+                    if word < spec.words {
+                        words.insert(word);
+                    }
                 }
             }
         }
@@ -1678,6 +1705,73 @@ mod tests {
         assert_eq!(words_checked(&spec, &v).len(), 1);
         mask_outputs(&mut v, &[]);
         assert!(words_checked(&spec, &v).is_empty());
+    }
+
+    #[test]
+    fn words_checked_covers_two_port_and_dual_port_srams() {
+        // Dual-port (2rw): port A reads word 1 while port B writes word 2; next cycle port B
+        // reads word 3 (with only bit 0 kept on a critical path).
+        let spec_2rw = MemorySpec::from_toml(
+            "name='s2'\nproduct='sram'\npdk='x'\nwords=4\nwidth=2\nports='2rw'",
+        )
+        .unwrap();
+        let mut d2 = Design::new("s2", "VDD", "VSS");
+        for p in ["A_", "B_"] {
+            d2.port(
+                &format!("{p}CLK"),
+                PortDir::Input,
+                PortKind::Clock,
+                PinHint::Corner,
+            );
+            d2.port(
+                &format!("{p}WE"),
+                PortDir::Input,
+                PortKind::Signal,
+                PinHint::Corner,
+            );
+            for b in 0..2 {
+                d2.bus_port(&format!("{p}ADDR"), b, PortDir::Input, PinHint::Corner);
+                d2.bus_port(&format!("{p}DIN"), b, PortDir::Input, PinHint::Bit(b));
+                d2.bus_port(&format!("{p}DOUT"), b, PortDir::Output, PinHint::Bit(b));
+            }
+        }
+        let text_2rw = "VEC 0 A_WE=0 A_ADDR=01 A_DIN=00 B_WE=1 B_ADDR=10 B_DIN=11 A_DOUT=10 B_DOUT=xx\n\
+                        VEC 1 A_WE=1 A_ADDR=00 A_DIN=01 B_WE=0 B_ADDR=11 B_DIN=00 A_DOUT=xx B_DOUT=01\n";
+        let mut v2 = parse_vectors(text_2rw, &d2).unwrap();
+        mask_outputs(&mut v2, &["A_DOUT[0]".into(), "B_DOUT[0]".into()]);
+        assert_eq!(
+            words_checked(&spec_2rw, &v2)
+                .into_iter()
+                .collect::<Vec<_>>(),
+            [1, 3]
+        );
+
+        // Two-port (1r1w): R_ port has no WE and respects R_CE.
+        let spec_1r1w = MemorySpec::from_toml(
+            "name='s1r1w'\nproduct='sram'\npdk='x'\nwords=4\nwidth=2\nports='1r1w'\nchip_enable=true",
+        )
+        .unwrap();
+        let mut d1 = Design::new("s1r1w", "VDD", "VSS");
+        d1.port("W_CLK", PortDir::Input, PortKind::Clock, PinHint::Corner);
+        d1.port("W_WE", PortDir::Input, PortKind::Signal, PinHint::Corner);
+        d1.port("R_CLK", PortDir::Input, PortKind::Clock, PinHint::Corner);
+        d1.port("R_CE", PortDir::Input, PortKind::Signal, PinHint::Corner);
+        for b in 0..2 {
+            d1.bus_port("W_ADDR", b, PortDir::Input, PinHint::Corner);
+            d1.bus_port("W_DIN", b, PortDir::Input, PinHint::Bit(b));
+            d1.bus_port("R_ADDR", b, PortDir::Input, PinHint::Corner);
+            d1.bus_port("R_DOUT", b, PortDir::Output, PinHint::Bit(b));
+        }
+        let text_1r1w = "VEC 0 W_WE=1 W_ADDR=01 W_DIN=10 R_CE=0 R_ADDR=10 R_DOUT=00\n\
+                         VEC 1 W_WE=0 W_ADDR=00 W_DIN=00 R_CE=1 R_ADDR=01 R_DOUT=10\n";
+        let mut v1 = parse_vectors(text_1r1w, &d1).unwrap();
+        mask_outputs(&mut v1, &["R_DOUT[0]".into()]);
+        assert_eq!(
+            words_checked(&spec_1r1w, &v1)
+                .into_iter()
+                .collect::<Vec<_>>(),
+            [1]
+        );
     }
 
     #[test]

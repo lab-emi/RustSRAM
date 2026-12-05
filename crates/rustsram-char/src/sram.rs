@@ -1908,6 +1908,7 @@ fn characterise_port(
     // once per bit. Against a run with every bit present it was 5 % high on 8 bits and
     // 2.6 times too high on 64; bench/scoreboard measured both.)
     let mut energy_j: Option<BTreeMap<String, f64>> = None;
+    let every_output = spec.width as usize * spec.ports.readers() as usize;
     match (inputs.compared, inputs.fewer_compared) {
         (None, _) => {
             energy_j = Some(measured.energy_j.clone());
@@ -1916,7 +1917,7 @@ fn characterise_port(
                 "supply voltage times the charge drawn in one clock cycle of the simulated stimulus, mean per kind of cycle; the cycle of the first read and the last cycle excluded where incomplete".to_string(),
             );
         }
-        (Some(_), Some(every)) if every.len() == spec.width as usize => {
+        (Some(_), Some(every)) if every.len() == every_output => {
             let (post, dut) = inputs
                 .prepared
                 .fewer

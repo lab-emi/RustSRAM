@@ -2642,6 +2642,35 @@ mod tests {
     }
 
     #[test]
+    fn the_critical_path_of_a_one_read_one_write_memory_covers_both_ports() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let tech = Tech::load(&root.join("tech/ihp-sg13g2.toml")).unwrap();
+        let spec = MemorySpec::from_file(&root.join("specs/sram1r1w_64x8_mux4.toml")).unwrap();
+        let d = build(&spec, &tech, SramOptions::default()).unwrap().design;
+        let path = critical_path(&d, &tech, 4, &[0, 63], &[0, 7]).unwrap();
+        assert_eq!(path.keep_pins, ["R_DOUT[0]", "R_DOUT[7]"]);
+        assert_eq!(path.rows, [0, 15]);
+        // Both write-port (`n_w_wl*`) and read-port (`n_r_wl*`) unused word lines are tied low.
+        let w_wl = path
+            .ties
+            .iter()
+            .filter(|(n, _)| n.starts_with("n_w_wl"))
+            .count();
+        let r_wl = path
+            .ties
+            .iter()
+            .filter(|(n, _)| n.starts_with("n_r_wl"))
+            .count();
+        assert_eq!(w_wl, 14);
+        assert_eq!(r_wl, 14);
+        assert!(
+            path.ties
+                .iter()
+                .any(|(n, _)| n.starts_with("n_r_") && !n.starts_with("n_r_wl"))
+        );
+    }
+
+    #[test]
     fn the_races_of_the_inputs_are_read_from_the_gates() {
         let races = setup_races(&sram_with("sram_64x16_mux4_byte_ce.toml", standard_cells()));
         let of = |input: &str| races.iter().find(|r| r.input == input).unwrap();

@@ -26,7 +26,7 @@ Open-source silicon flows typically depend on a fixed catalog of prebuilt SRAM h
 - **Beats IHP SG13G2 Prebuilt Macros Across Every Measured Metric (0 Losses)**: Under identical flat Magic capacitance extraction and IHP PSP103 `ngspice` simulation, RustSRAM's drawn transistor-level periphery wins **94 / 94** measured single-port metrics across 16 sizes (`64×64` to `4096×16`) and **58 / 58** measured two-port metrics across all 10 prebuilt sizes (`64×22` to `1024×32`): **−2.7% to −39.3%** smaller area, **−8.8% to −42.2%** shorter slow-corner cycle time, **−4.7% to −38.9%** lower read energy, **−3.3% to −56.9%** lower write energy, and **−5.6% to −53.9%** lower leakage.
 - **Drawn Transistor-Level Periphery on Bitcell Pitch**: Synthesizes custom DRC/LVS-clean transistor layouts (`rs_pm` bitline precharge/mux, `rs_rm` NMOS write drivers, `rs_sa` dual-rail self-timed sense amplifiers, `rs_rep4`/`rs_rep8` replica timing columns) directly on the bitcell array pitch—eliminating the area and power overhead of standard-cell peripheries.
 - **Smaller Register Files Than Synthesized Logic**: Compiled multi-port register files cut macro outline area by **4.3% to 32.5%** (`0.675×` at `32×32 2r1w`) and cell area by **14.3% to 37.7%** compared against `RustSys` synthesis (assuming 65% utilization) across every tested spec `≥ 128` bits.
-- **Adversarially Verified Physical & Functional Signoff**: All **26 / 26** drawn scoreboard macros (16 single-port + 10 two-port) pass all five KLayout PDK decks (`main` 579 rules, `maximal` 265 rules, `antenna` 31 rules, `density`, and strict-port `LVS`) with **100% defect-control rejection**. All **14** reference macros pass all **8** `rustsram release` gates, and two compiled `1024×32` macros closed the full `RustEDA` Ibex RTL-to-GDS flow (`114/114` steps, 0 DRC/antenna, device-for-device LVS, 0 TT/SS timing violations).
+- **Adversarially Verified Physical & Functional Signoff**: All **26 / 26** drawn scoreboard macros (16 single-port + 10 two-port) and **10 / 10** out-of-distribution non-official macros (odd bitwidths `13`–`36`, mux `1`–`8`, `1rw`/`2rw`/`1r1w`/`3r1w`) pass all five KLayout PDK decks (`main` 579 rules, `maximal` 265 rules, `antenna` 31 rules, `density`, and strict-port `LVS`) with **100% defect-control rejection**. Critical-path post-layout Magic + PSP103 `ngspice` verification spans `1rw`, `2rw`, and `1r1w` (`≤ 1.28%` 5-corner timing delta vs. whole-macro simulation). All **14** reference macros pass all **8** `rustsram release` gates, and two compiled `1024×32` macros closed the full `RustEDA` Ibex RTL-to-GDS flow (`114/114` steps, 0 DRC/antenna, device-for-device LVS, 0 TT/SS timing violations).
 - **Daemonless `RustEDA` Workspace Contract**: Shares `rusteda-workspace` from `RustEDA-Common` with `--base-rev` optimistic concurrency, `rusteda.v1` JSON envelopes, and SHA-256 manifests pinning every PDK file, tool version, view, and gate verdict.
 
 ---
@@ -54,6 +54,18 @@ All measurements use the identical extraction (`magic` flat, C-only), simulator 
 | **2P `1024×32`** | **239,991** / 264,167 (−9.2%) | **5.95** / 8.25 (−27.9%) | `unverified` / 38.41 | `unverified` / 43.31 | **2.097** / 2.279 (−8.0%) | **2.1 s** |
 
 ¹ Timed on `specs/sram_1024x32_mux4_bit_ce.toml` (`393.12 × 338.10 µm`, 4 words/row, Ibex macro slot). See [Benchmarks & Verification Receipts](docs/benchmarks.md) for register-file vs. `RustSys` tables, all 14 released macros, and full verification logs.
+
+### Out-of-Distribution Generalization & Multi-Port Critical-Path Signoff
+
+Outside the IHP SG13G2 prebuilt catalog, **10 / 10** non-official specs (`128×13`, `256×19`, `128×32`, `64×128`, `512×36`, `2048×16`, `128×6` mux1, `2rw 128×15`, `1r1w 256×16`, and `3r1w 24×17` regfile) pass all five KLayout DRC/LVS decks and gate-level equivalence with **100% defect-control rejection**. Post-layout Magic + PSP103 `ngspice` `--critical-path` verification works across every SRAM port mode:
+
+| Macro (Port Mode) | Configuration | Area (µm²) | Reduction (MOS) | 5-Corner Post-Layout SPICE | Whole vs. Critical Parity (`sram_reduction`) |
+| --- | --- | ---: | ---: | --- | --- |
+| `ood_1p_128x13_mux4` (`1rw`) | 128×13, mux 4, bit, CE (drawn) | 12,416 | critical path | **7/7 PASS** (`660/660`, ctrl rejected) | — |
+| `ood_2p_128x15_mux4` (`2rw`) | 128×15, mux 4, bit (drawn) | 28,239 | `26,788 → 4,422` (**6.06×**) | **7/7 PASS** (`1,040/1,040`, ctrl rejected) | `sram2p_64x8_mux4`: **≤ 0.78%** (5 corners) |
+| `ood_1r1w_256x16_mux4` (`1r1w`) | 256×16, mux 4, byte, CE | 43,635 | `51,772 → 4,950` (**10.46×**) | **7/7 PASS** (`600/600`, ctrl rejected) | `sram1r1w_64x8_mux4`: **≤ 1.28%** (5 corners) |
+
+Full 10-macro OOD table and per-corner parity deltas: [Benchmarks & Verification Receipts §5](docs/benchmarks.md#5-out-of-distribution-ood-generalization-multi-port-critical-path-verification).
 
 ---
 
