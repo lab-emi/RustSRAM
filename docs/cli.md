@@ -1,10 +1,21 @@
 # CLI & Workspace Reference
 
-`rustsram` follows the shared `RustEDA` daemonless workspace contract (`rusteda-workspace` from `RustEDA-Common`):
+`rustsram` follows the shared `RustEDA` daemonless workspace and CLI contract (`rusteda-workspace` + `rusteda-compute` from `RustEDA-Common`):
 
-- Every command operates on an explicit `--workspace <dir>`, acquires `workspace.lock`, never prompts interactively, and emits one structured `rusteda.v1` JSON envelope on `stdout`.
+- Global options `-w`/`--workspace <dir>` (accepted before or after any workspace subcommand), `--device <auto|cpu|gpu|metal|cuda>` (default `auto`, honoring `$RUSTEDA_DEVICE`, propagated cleanly to native child engines with safe CPU fallback), `--threads <N>` (default `0` = all logical CPUs, partitioned across parallel corner workers without thread oversubscription), `--format <text|json>`, `-q`/`--quiet`, and `-v`/`--verbose`.
+- Every workspace command acquires `workspace.lock`, never prompts interactively, and defaults to one structured `rusteda.v1` JSON envelope on `stdout` (`--format text` renders human-readable tables).
 - Every mutating command requires `--base-rev <rev>` and fails cleanly with `REVISION_CONFLICT` on stale state.
 - Every compiled macro records a SHA-256 manifest for the selected PDK's pinned files, tool versions, views, and gate verdicts.
+
+## Schema Discovery & Starter Generator (`schema`, `init-spec`)
+
+Inspect the complete `spec.toml` schema, port grammar (`1rw | 2rw | <N>r<M>w`), and valid examples, or emit a validated starter specification directly:
+
+```sh
+rustsram schema
+rustsram init-spec --pdk ihp-sg13g2 --words 64 --bits 8 --ports 1rw --column-mux 4 --out spec.toml
+rustsram init-spec --pdk sky130hd --product regfile --words 32 --bits 32 --ports 2r1w --chip-enable
+```
 
 ## Specification Format (`spec.toml`)
 

@@ -28,7 +28,7 @@ Open-source silicon flows typically depend on a fixed catalog of prebuilt SRAM h
 - **Drawn Transistor-Level Periphery on Bitcell Pitch**: Synthesizes custom DRC/LVS-clean transistor layouts (`rs_pm` bitline precharge/mux, `rs_rm` NMOS write drivers, `rs_sa` dual-rail self-timed sense amplifiers, `rs_rep4`/`rs_rep8` replica timing columns) directly on the bitcell array pitch—eliminating the area and power overhead of standard-cell peripheries.
 - **Smaller Register Files Than Synthesized Logic**: Compiled multi-port register files cut macro outline area by **4.3% to 32.5%** (`0.675×` at `32×32 2r1w`) and cell area by **14.3% to 37.7%** compared against `RustSys` synthesis (assuming 65% utilization) across every tested spec `≥ 128` bits.
 - **Adversarially Verified Physical & Functional Signoff**: All **26 / 26** drawn scoreboard macros (16 single-port + 10 two-port) and **10 / 10** out-of-distribution non-official macros (odd bitwidths `13`–`36`, mux `1`–`8`, `1rw`/`2rw`/`1r1w`/`3r1w`) pass all five KLayout PDK decks (`main` 579 rules, `maximal` 265 rules, `antenna` 31 rules, `density`, and strict-port `LVS`) with **100% defect-control rejection**. Critical-path post-layout Magic + PSP103 `ngspice` verification spans `1rw`, `2rw`, and `1r1w` (`≤ 1.28%` 5-corner timing delta vs. whole-macro simulation). All **14** reference macros pass all **8** `rustsram release` gates, and two compiled `1024×32` macros closed the full `RustEDA` Ibex RTL-to-GDS flow (`114/114` steps, 0 DRC/antenna, device-for-device LVS, 0 TT/SS timing violations).
-- **Daemonless `RustEDA` Workspace Contract**: Shares `rusteda-workspace` from `RustEDA-Common` with `--base-rev` optimistic concurrency, `rusteda.v1` JSON envelopes, and SHA-256 manifests pinning every PDK file, tool version, view, and gate verdict.
+- **Daemonless `RustEDA` Workspace Contract & Self-Documenting CLI**: Shares `rusteda-workspace` and `rusteda-compute` from `RustEDA-Common` with `--base-rev` optimistic concurrency, `rusteda.v1` JSON envelopes, SHA-256 manifests, built-in `rustsram schema` / `rustsram init-spec` starter generators, and unified global `--device <auto|cpu|gpu|metal|cuda>` (default `auto`, honoring `$RUSTEDA_DEVICE`, propagated cleanly to native child engines without thread oversubscription), `--threads 0` (all logical CPUs), `-w`/`--workspace` accepted before or after any subcommand, and `--format <text|json>`.
 
 ---
 
@@ -81,7 +81,7 @@ Full 10-macro OOD table and per-corner parity deltas: [Benchmarks & Verification
 | `rustsram-views` | Hierarchical GDSII streamout, abstract LEF with exact pin/OBS geometry, SPICE/CDL netlists, and behavioural + gate-level Verilog emission. |
 | `rustsram-char` | Post-layout characterization with RustSpice or ngspice, generating `typ` / `slow` / `fast` NLDM Liberty and measuring periphery drive candidates against timing budgets. |
 | `rustsram-verify` | Native RustDRC, RustLVS, RustRCX, RustSim, and RustSpice integration, with defect-control injection and a referee backend for the PDK tools. |
-| `rustsram-cli` | Unified `rustsram` CLI (`init`, `compile`, `verify`, `characterise`, `release`, `status`) on `rusteda-workspace`. |
+| `rustsram-cli` | Unified `rustsram` CLI (`schema`, `init-spec`, `init`, `compile`, `verify`, `characterize`, `release`, `status`) on `rusteda-workspace` with global `--device auto`, `--threads 0`, `-w`, and `--format <text|json>`. |
 
 See [Architecture](docs/architecture.md), [Drawn Periphery](docs/drawn-periphery.md), and [CLI & Workspace Guide](docs/cli.md).
 
@@ -95,17 +95,28 @@ The example uses Rust `1.100.0` and an installed IHP SG13G2 PDK (`RUSTSRAM_PDK_R
 # Build the release CLI
 cargo build --release -p rustsram-cli
 
+# Inspect spec.toml schema and generate a validated starter specification
+./target/release/rustsram schema
+./target/release/rustsram init-spec --pdk ihp-sg13g2 --words 1024 --bits 32 \
+  --ports 1rw --column-mux 4 --write-mask bit --chip-enable --out spec.toml
+
 # Point to your IHP SG13G2 PDK checkout
 export RUSTSRAM_PDK_ROOT=/path/to/ihp-sg13g2
 
-# Initialize a revisioned workspace and compile a 1024x32 single-port SRAM
-./target/release/rustsram init --workspace .work/ws
-./target/release/rustsram compile --workspace .work/ws --base-rev rev0 \
-  --spec specs/sram_1024x32_mux4_bit_ce.toml
+# Initialize a revisioned workspace and compile a 1024x32 single-port SRAM (-w works before or after subcommands)
+./target/release/rustsram init -w .work/ws
+./target/release/rustsram -w .work/ws compile --base-rev rev0 --spec spec.toml
 
-# Run all 8 verification & characterization gates and package a release
-./target/release/rustsram release --workspace .work/ws --base-rev rev1 \
-  --macro sram_1024x32_mux4_bit_ce --out .work/releases
+# Characterize & verify using the native RustEDA stack (--device auto & --threads 0 default)
+./target/release/rustsram -w .work/ws characterize --base-rev rev1 \
+  --macro sram_1024x32_1rw_mux4 --backend native --device auto --threads 0
+./target/release/rustsram -w .work/ws verify --base-rev rev2 \
+  --macro sram_1024x32_1rw_mux4 --backend native --device auto --threads 0
+
+# Inspect status in human-readable text or package a verified release bundle
+./target/release/rustsram -w .work/ws status --format text
+./target/release/rustsram -w .work/ws release --base-rev rev3 \
+  --macro sram_1024x32_1rw_mux4 --out .work/releases
 
 # Run offline unit tests (no PDK required)
 cargo test --workspace

@@ -91,7 +91,7 @@ Measured under identical flat Magic capacitance extraction, IHP PSP103 `ngspice`
 
 - **[Architecture](architecture.md)** — Eight-crate workspace topology, drawn-periphery data path, and verification contracts.
 - **[Drawn Periphery](drawn-periphery.md)** — Transistor-level column/sense/replica circuits, layout pitch matching, and evolution from standard-cell periphery.
-- **[CLI &amp; Workspace](cli.md)** — Specification schema, daemonless `rustsram` commands, and release manifest contract.
+- **[CLI &amp; Workspace](cli.md)** — `rustsram schema` / `init-spec` generators, unified `--device auto` & `--threads 0`, daemonless workspace commands, and release manifest contract.
 - **[Benchmarks &amp; Scoreboards](benchmarks.md)** — Full 1P (`94/94`) and 2P (`58/58`) scoreboards, register-file vs. `RustSys` area, KLayout physical gates, compile throughput, and Ibex 1D closure.
 - **[Reference](phase0.md)** — Phase 0 IHP SG13G2 PDK facts and development plan.
 
