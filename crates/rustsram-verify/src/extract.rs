@@ -16,6 +16,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use rusteda_compute::device::DeviceChoice;
 use rustsram_tech::Tech;
 
 use crate::native::{self, LIMITS, RCX};
@@ -55,8 +56,35 @@ pub fn extract(
     top: &str,
     dir: &Path,
 ) -> Result<Extraction, ToolError> {
+    extract_with(
+        tech,
+        pdk_root,
+        gds,
+        top,
+        dir,
+        tools::default_threads(),
+        DeviceChoice::from_env_or_default(),
+    )
+}
+
+/// Extracts cell `top` of `gds` into `dir`, propagating `threads` and `device` when using
+/// native `rustrcx`.
+pub fn extract_with(
+    tech: &Tech,
+    pdk_root: &Path,
+    gds: &Path,
+    top: &str,
+    dir: &Path,
+    threads: u32,
+    device: DeviceChoice,
+) -> Result<Extraction, ToolError> {
     if tech.extract.tool == RCX {
-        return extract_native(tech, gds, top, dir, 1, true);
+        let effective_threads = if threads == 0 {
+            tools::default_threads()
+        } else {
+            threads
+        };
+        return extract_native(tech, gds, top, dir, effective_threads, device, true);
     }
     fs::create_dir_all(dir.join("ext")).map_err(io)?;
     let dir = dir.canonicalize().map_err(io)?;
@@ -152,6 +180,42 @@ struct RcxReport {
     cell: String,
 }
 
+fn rustrcx_extract_args(
+    gds: &Path,
+    pdk: &str,
+    top: &str,
+    threads: u32,
+    device: DeviceChoice,
+    capacitance: bool,
+    netlist: &Path,
+) -> Vec<String> {
+    let effective_threads = if threads == 0 {
+        tools::default_threads()
+    } else {
+        threads
+    };
+    vec![
+        "extract-gds".into(),
+        native::path(gds),
+        "--pdk".into(),
+        pdk.into(),
+        "--cell".into(),
+        top.into(),
+        "--threads".into(),
+        effective_threads.to_string(),
+        "--device".into(),
+        device.name().into(),
+        "--hierarchical".into(),
+        "--port-labels".into(),
+        "top".into(),
+        "--mode".into(),
+        if capacitance { "cc" } else { "devices" }.into(),
+        "--out-spice".into(),
+        native::path(netlist),
+        "--json".into(),
+    ]
+}
+
 /// Extracts hierarchical SPICE from artwork. LVS uses the device topology without
 /// parasitic elements. Simulation keeps the capacitance of the same layout.
 pub(crate) fn extract_native(
@@ -160,6 +224,7 @@ pub(crate) fn extract_native(
     top: &str,
     dir: &Path,
     threads: u32,
+    device: DeviceChoice,
     capacitance: bool,
 ) -> Result<Extraction, ToolError> {
     let error = |message| native::tool_error(RCX, message);
@@ -171,25 +236,22 @@ pub(crate) fn extract_native(
     let log = dir.join("extract.log");
     let report = dir.join("extract.json");
     let pdk = native::pdk(tech).map_err(error)?;
-    let args = [
-        "extract-gds".into(),
-        native::path(&gds),
-        "--pdk".into(),
-        pdk.into(),
-        "--cell".into(),
-        top.into(),
-        "--threads".into(),
-        threads.to_string(),
-        "--hierarchical".into(),
-        "--port-labels".into(),
-        "top".into(),
-        "--mode".into(),
-        if capacitance { "cc" } else { "devices" }.into(),
-        "--out-spice".into(),
-        native::path(&netlist),
-        "--json".into(),
-    ];
-    let run = tools::run_with_stdout(RCX, &args, &dir, &report, &log, Limits::DECK)?;
+    let effective_threads = if threads == 0 {
+        tools::default_threads()
+    } else {
+        threads
+    };
+    let args = rustrcx_extract_args(
+        &gds,
+        pdk,
+        top,
+        effective_threads,
+        device,
+        capacitance,
+        &netlist,
+    );
+    let limits = Limits::DECK.with_compute(device, Some(effective_threads));
+    let run = tools::run_with_stdout(RCX, &args, &dir, &report, &log, limits)?;
     let report: RcxReport = native::read_report(&report).map_err(error)?;
     if report.schema != "rustrcx.extract.v1" || report.status != "ok" || report.cell != top {
         return Err(error(format!("invalid extraction report for {top}")));
@@ -922,5 +984,26 @@ C0 OUT VSS 1.5f ; **FLOATING\nC1 a_1_2# IN[0] 0\nC2 a_1_2! OUT 0.25f\n.end\n";
         assert!(close("3meg", 3e6));
         assert_eq!(spice_number("nan"), None);
         assert_eq!(spice_number("abc"), None);
+    }
+
+    #[test]
+    fn rustrcx_args_propagate_threads_and_device() {
+        let args = rustrcx_extract_args(
+            Path::new("macro.gds"),
+            "ihp-sg13g2",
+            "sram_64x8",
+            6,
+            DeviceChoice::Auto,
+            true,
+            Path::new("layout.spice"),
+        );
+        let pair = |flag: &str| {
+            args.windows(2)
+                .find(|w| w[0] == flag)
+                .map(|w| w[1].as_str())
+        };
+        assert_eq!(pair("--threads"), Some("6"));
+        assert_eq!(pair("--device"), Some("auto"));
+        assert_eq!(pair("--mode"), Some("cc"));
     }
 }

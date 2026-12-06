@@ -13,13 +13,21 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// Limits of one tool run.
+use rusteda_compute::device::DeviceChoice;
+
+/// Limits of one tool run, plus compute scheduling context propagated to child processes.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     /// Wall-clock limit in seconds.
     pub timeout_s: u64,
     /// Memory limit of the run in mebibytes (resident memory of its process group).
     pub memory_mib: u64,
+    /// Worker thread budget assigned to a single child process (`RAYON_NUM_THREADS` /
+    /// `--threads`). `None` leaves the child environment unchanged.
+    pub child_threads: Option<u32>,
+    /// Compute accelerator policy propagated to native RustEDA child tools (`--device` and
+    /// `RUSTEDA_DEVICE`).
+    pub device: DeviceChoice,
 }
 
 impl Limits {
@@ -27,12 +35,63 @@ impl Limits {
     pub const SMALL: Limits = Limits {
         timeout_s: 600,
         memory_mib: 4096,
+        child_threads: None,
+        device: DeviceChoice::Cpu,
     };
     /// Limits for a deck run on a macro.
     pub const DECK: Limits = Limits {
         timeout_s: 3600,
         memory_mib: 16 * 1024,
+        child_threads: None,
+        device: DeviceChoice::Cpu,
     };
+
+    /// Returns a copy with explicit accelerator policy and per-child thread budget.
+    pub const fn with_compute(mut self, device: DeviceChoice, child_threads: Option<u32>) -> Self {
+        self.device = device;
+        self.child_threads = child_threads;
+        self
+    }
+
+    /// Divides this budget's per-child thread allocation across `sub_workers` concurrent
+    /// child processes, always keeping at least `1` thread per child.
+    pub fn subdivide(self, sub_workers: usize) -> Self {
+        let workers = u32::try_from(sub_workers.max(1)).unwrap_or(u32::MAX);
+        let child_threads = match self.child_threads {
+            Some(budget) => Some((budget.max(1) / workers).max(1)),
+            None => Some(child_thread_budget(0, sub_workers)),
+        };
+        self.with_compute(self.device, child_threads)
+    }
+}
+
+/// Default worker thread budget when `--threads 0` or no explicit count is given:
+/// logical CPU count of the host, at least `1`.
+pub fn default_threads() -> u32 {
+    std::thread::available_parallelism()
+        .map(|n| n.get().min(u32::MAX as usize) as u32)
+        .unwrap_or(1)
+        .max(1)
+}
+
+/// Divides `total_threads` (`0` = all logical cores) evenly across `active_workers`
+/// concurrent child processes, always returning at least `1`, so child Rayon thread pools
+/// do not oversubscribe the host CPU.
+pub fn child_thread_budget(total_threads: u32, active_workers: usize) -> u32 {
+    let total = if total_threads == 0 {
+        default_threads()
+    } else {
+        total_threads
+    };
+    let workers = u32::try_from(active_workers.max(1)).unwrap_or(u32::MAX);
+    (total / workers).max(1)
+}
+
+fn is_native_rusteda_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        "rustrcx" | "rustdrc" | "rustlvs" | "rustsim" | "rustspice" | "rustsys"
+    )
 }
 
 /// Why a tool run gave no usable result.
@@ -253,6 +312,12 @@ fn run_inner(
         None => Command::new(exe),
     };
     command.args(args).current_dir(cwd).stdin(Stdio::null());
+    if let Some(threads) = limits.child_threads {
+        command.env("RAYON_NUM_THREADS", threads.max(1).to_string());
+    }
+    if is_native_rusteda_tool(tool) {
+        command.env("RUSTEDA_DEVICE", limits.device.name());
+    }
     let output = match stdout {
         Some(path) => std::fs::File::create(path),
         None => file.try_clone(),
@@ -359,6 +424,7 @@ mod tests {
         let limits = Limits {
             timeout_s: 1,
             memory_mib: 1024,
+            ..Limits::SMALL
         };
         // The shell starts a second process and waits for it: both must be gone afterwards.
         let script = "sleep 600 & echo $! > child.pid; wait";
@@ -384,10 +450,38 @@ mod tests {
         let limits = Limits {
             timeout_s: 60,
             memory_mib: 0,
+            ..Limits::SMALL
         };
         let result = run("sh", &["-c".into(), "sleep 30".into()], &dir, &log, limits);
         if which("ps").is_some() {
             assert!(matches!(result, Err(ToolError::Memory { mib: 0, .. })));
         }
+    }
+
+    #[test]
+    fn child_thread_budget_prevents_oversubscription() {
+        assert_eq!(child_thread_budget(12, 12), 1);
+        assert_eq!(child_thread_budget(12, 3), 4);
+        assert_eq!(child_thread_budget(12, 24), 1);
+        assert_eq!(child_thread_budget(4, 1), 4);
+        assert_eq!(child_thread_budget(4, 0), 4);
+        assert!(child_thread_budget(0, 1) >= 1);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn child_threads_sets_rayon_num_threads_in_child_env() {
+        let dir = scratch("rayon-env");
+        let log = dir.join("env.log");
+        let limits = Limits::SMALL.with_compute(DeviceChoice::Auto, Some(3));
+        let run = run(
+            "sh",
+            &["-c".into(), "printf '%s' \"$RAYON_NUM_THREADS\"".into()],
+            &dir,
+            &log,
+            limits,
+        )
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&run.log).unwrap(), "3");
     }
 }

@@ -39,8 +39,8 @@ use rustsram_views::verilog;
 use crate::liberty::CellLibrary;
 use crate::model::{Arc, Characterisation, Constraint, DelayTable, Energy, Pin, SCHEMA};
 use crate::sram::{
-    GUARD, LOADS_F, SLEW_THRESHOLDS, TRANSITIONS_S, constraint, corner_label, first_crossing,
-    last_crossing, pin_capacitance, scan, shortest_passing, transition,
+    GUARD, LOADS_F, SCAN_POINTS, SLEW_THRESHOLDS, TRANSITIONS_S, constraint, corner_label,
+    first_crossing, last_crossing, pin_capacitance, scan, shortest_passing, transition,
 };
 
 /// What kind of cycle a clock edge starts.
@@ -280,6 +280,7 @@ fn simulate(
     timeline: Timeline,
     saved: &[String],
     dir: &Path,
+    limits: Limits,
 ) -> Result<Result<(Waveforms, f64), String>, String> {
     let (tech, design) = (inputs.tech, inputs.design);
     let (post, dut) = inputs
@@ -315,7 +316,7 @@ fn simulate(
         "tb.spice",
         "tb.raw",
         &log,
-        inputs.limits,
+        limits,
     )
     .map_err(|e| e.to_string())?;
     let outcome = circuit::judge(
@@ -388,6 +389,7 @@ pub fn characterise(
         timeline,
         &saved,
         &dir.join("main"),
+        inputs.limits,
     )?
     .map_err(|e| {
         format!(
@@ -534,6 +536,9 @@ pub fn characterise(
             .values()
             .map(|a| a.rise_s.max(a.fall_s))
             .fold(0.0, f64::max);
+        let scan_limits = inputs
+            .limits
+            .subdivide(inputs.scan_parallel.clamp(1, SCAN_POINTS));
         m.period_scan = scan(
             lower,
             inputs.period_s,
@@ -541,7 +546,7 @@ pub fn characterise(
             &dir,
             &|period, run_dir| {
                 let at = Timeline { period, ..timeline };
-                Ok(simulate(inputs, corner, &vectors, at, &[], run_dir)?.is_ok())
+                Ok(simulate(inputs, corner, &vectors, at, &[], run_dir, scan_limits)?.is_ok())
             },
         )?;
     }
@@ -738,12 +743,13 @@ pub fn characterise(
         ),
     );
     // ---- pins -------------------------------------------------------------------------------------
-    let loads = reduce::measure_loads(
+    let loads = reduce::measure_loads_with(
         tech,
         inputs.pdk_root,
         corner,
         &reduce::device_classes(&inputs.prepared.whole),
         &dir.join("pin_loads"),
+        inputs.limits,
     )
     .map_err(|e| e.to_string())?;
     let capacitance = pin_capacitance(&inputs.prepared.whole, design, &loads);

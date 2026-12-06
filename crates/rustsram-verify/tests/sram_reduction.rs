@@ -91,6 +91,7 @@ fn a_critical_path_times_like_the_whole_macro() {
         every_word: false,
         timeout_s: None,
         sample_fraction: Timeline::BEFORE_NEXT_EDGE,
+        device: rusteda_compute::device::DeviceChoice::Cpu,
     };
 
     let run = |label: &str, observe: &[String], reduction: Option<&Reduction>| {

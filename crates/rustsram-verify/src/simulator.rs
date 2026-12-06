@@ -43,6 +43,8 @@ fn rustspice(
     let mut args = vec![
         "run".into(),
         deck,
+        "--device".into(),
+        limits.device.name().into(),
         "--raw".into(),
         raw.into(),
         "--strict".into(),
@@ -57,6 +59,9 @@ fn rustspice(
         "--max-expanded-mib".into(),
         LIMITS.spice_expanded_mib.to_string(),
     ];
+    if let Some(threads) = limits.child_threads {
+        args.extend(["--threads".into(), threads.max(1).to_string()]);
+    }
     if transient {
         args.extend(["--internal-points".into(), "--osdi-time-invariant".into()]);
     }

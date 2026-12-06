@@ -14,5 +14,6 @@
 //! verdict never outlives the layout it was given for.
 
 pub mod flow;
+pub mod spec_schema;
 
 pub use flow::{Compiled, compile, verify};

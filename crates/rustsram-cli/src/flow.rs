@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use rusteda_compute::device::DeviceChoice;
 use rustsram_cells::{KitLibrary, LeafLibrary};
 use rustsram_char::model::Characterisation;
 use rustsram_gen::physical::{Macro, PhysicalOptions, implement, implement_sram};
@@ -184,7 +185,9 @@ pub struct Verified {
 pub struct VerifyOptions {
     /// Implementation of the physical and electrical checks.
     pub backend: Backend,
-    /// Threads of a deck run, and simulator runs at a time.
+    /// Compute accelerator policy propagated to native RustEDA tools.
+    pub device: DeviceChoice,
+    /// Threads of a deck run, and simulator runs at a time (`0` = all logical cores).
     pub threads: u32,
     /// Random cycles of the gate-level comparison with the Verilog model.
     pub cycles: u32,
@@ -247,7 +250,12 @@ pub fn verify(
     options: VerifyOptions,
     liberty: &[Characterisation],
 ) -> Result<Verified, FlowError> {
-    let (threads, cycles) = (options.threads, options.cycles);
+    let threads = if options.threads == 0 {
+        tools::default_threads()
+    } else {
+        options.threads
+    };
+    let cycles = options.cycles;
     let io = |e: std::io::Error| FlowError::Failed(e.to_string());
     fs::create_dir_all(work).map_err(io)?;
     fs::create_dir_all(evidence).map_err(io)?;
@@ -266,7 +274,17 @@ pub fn verify(
     let cdl = views_dir.join(&compiled.names["cdl"]);
     let physical = work.join("physical");
     let mut checks = if options.backend == Backend::Native {
-        native::physical_gates(m, tech, cells, &gds, &cdl, work, &physical, threads)
+        native::physical_gates_with_device(
+            m,
+            tech,
+            cells,
+            &gds,
+            &cdl,
+            work,
+            &physical,
+            threads,
+            options.device,
+        )
     } else {
         gates::physical_gates(
             m, tech, cells, pdk_root, &gds, &cdl, work, &physical, threads,
@@ -275,7 +293,7 @@ pub fn verify(
     // The netlist the layout was checked against, simulated against the Verilog model.
     let mut gate_design = m.design.clone();
     gate_design.insts.retain(|i| !i.pins.is_empty());
-    let mut model = logic::check_with_backend(
+    let mut model = logic::check_with_options(
         spec,
         &gate_design,
         tech,
@@ -284,6 +302,8 @@ pub fn verify(
         &work.join("logic"),
         cycles,
         options.backend,
+        threads,
+        options.device,
     );
     model.scope.insert(
         "claim".into(),
@@ -324,6 +344,7 @@ pub fn verify(
                 Product::Regfile => circuit::Timeline::BEFORE_INPUTS,
                 Product::Sram => circuit::Timeline::BEFORE_NEXT_EDGE,
             },
+            device: options.device,
         };
         // An SRAM is simulated from a copy of its layout that names every routed net, so
         // that the end of an access can be timed inside the macro; a large one on its
@@ -379,6 +400,9 @@ pub fn verify(
             record
                 .scope
                 .insert("backend".into(), options.backend.name().into());
+            record
+                .scope
+                .insert("device".into(), options.device.name().into());
             record.values.insert("legacy_tool_calls".into(), 0.0);
         }
     }
@@ -774,8 +798,13 @@ fn model_agreement(
 pub struct CharacterizeOptions {
     /// Implementation of extraction and simulation.
     pub backend: Backend,
-    /// Corners simulated at a time.
+    /// Compute accelerator policy propagated to native RustEDA tools.
+    pub device: DeviceChoice,
+    /// Corners simulated at a time (`0` = all logical cores).
     pub threads: u32,
+    /// Total host thread budget shared across concurrent corner and scan workers
+    /// (`0` = all logical cores).
+    pub total_threads: u32,
     /// Clock period of the runs in picoseconds; the technology's default when `None`.
     pub period_ps: Option<f64>,
     /// As [`VerifyOptions::critical_path`].
@@ -890,8 +919,13 @@ fn characterize_impl(
         options.critical_path,
         work,
     )?;
+    let extract_threads = if options.total_threads == 0 {
+        tools::default_threads()
+    } else {
+        options.total_threads
+    };
     let ports: Vec<String> = gate_design.ports.iter().map(|p| p.name.clone()).collect();
-    let prepared = circuit::prepare(
+    let prepared = circuit::prepare_with(
         &spec.name,
         &ports,
         tech,
@@ -899,6 +933,8 @@ fn characterize_impl(
         &views_dir.join(&compiled.names["gds"]),
         Some(probe.probe_with_fewer()),
         &work.join("netlists"),
+        extract_threads,
+        options.device,
     )
     .map_err(failed)?;
     let simulated = prepared
@@ -907,6 +943,14 @@ fn characterize_impl(
         .map(|(p, _)| p.devices)
         .max()
         .unwrap_or(0);
+    let corner_workers = if options.threads == 0 {
+        tools::default_threads()
+    } else {
+        options.threads
+    };
+    let corner_count = tech.corners.iter().filter(|c| c.timing_view).count().max(1);
+    let active_corners = corner_count.min(corner_workers.max(1) as usize).max(1);
+    let per_corner_threads = tools::child_thread_budget(options.total_threads, active_corners);
     let limits = tools::Limits {
         timeout_s: options.simulation_timeout_s.unwrap_or_else(|| {
             tools::Limits::DECK.timeout_s.max(
@@ -915,7 +959,8 @@ fn characterize_impl(
             )
         }),
         ..tools::Limits::DECK
-    };
+    }
+    .with_compute(options.device, Some(per_corner_threads));
     // The races of every port: each run of the characterisation takes those of its own.
     let mut races = Vec::new();
     for sel in rustsram_char::sram::PortSel::of(&gate_design) {
@@ -947,7 +992,7 @@ fn characterize_impl(
         limits,
     };
     let path = probe.reduction.as_ref().map(|r| r.description.as_str());
-    let result = characterize_sram_corners(&inputs, options.threads, options.backend, path)?;
+    let result = characterize_sram_corners(&inputs, corner_workers, options.backend, path)?;
     let reference = if reference {
         let mut tech = tech.clone();
         tech.simulation.tool = "ngspice".into();
@@ -961,7 +1006,7 @@ fn characterize_impl(
         };
         Some(characterize_sram_corners(
             &inputs,
-            options.threads,
+            corner_workers,
             Backend::Referee,
             path,
         )?)
@@ -1078,8 +1123,13 @@ fn characterize_regfile(
             .map_err(|e| FlowError::Failed(e.to_string()))?,
     )
     .map_err(io)?;
+    let extract_threads = if options.total_threads == 0 {
+        tools::default_threads()
+    } else {
+        options.total_threads
+    };
     let ports: Vec<String> = gate_design.ports.iter().map(|p| p.name.clone()).collect();
-    let prepared = circuit::prepare(
+    let prepared = circuit::prepare_with(
         &spec.name,
         &ports,
         tech,
@@ -1092,9 +1142,26 @@ fn characterize_regfile(
             fewer: None,
         }),
         &work.join("netlists"),
+        extract_threads,
+        options.device,
     )
     .map_err(failed)?;
     let cycles = 2 * rustsram_char::regfile::words(spec).len() + 4;
+    let corners: Vec<&rustsram_tech::Corner> =
+        tech.corners.iter().filter(|c| c.timing_view).collect();
+    if corners.is_empty() {
+        return Err(FlowError::Unsupported(format!(
+            "{}: no corner has a timing view",
+            tech.name
+        )));
+    }
+    let corner_workers = if options.threads == 0 {
+        tools::default_threads()
+    } else {
+        options.threads
+    };
+    let active_corners = corners.len().min(corner_workers.max(1) as usize).max(1);
+    let per_corner_threads = tools::child_thread_budget(options.total_threads, active_corners);
     let limits = tools::Limits {
         timeout_s: options.simulation_timeout_s.unwrap_or_else(|| {
             tools::Limits::DECK.timeout_s.max(
@@ -1104,7 +1171,8 @@ fn characterize_regfile(
             )
         }),
         ..tools::Limits::DECK
-    };
+    }
+    .with_compute(options.device, Some(per_corner_threads));
     let inputs = rustsram_char::regfile::Inputs {
         spec,
         design: &gate_design,
@@ -1122,16 +1190,8 @@ fn characterize_regfile(
         dir: &work.join("runs"),
         limits,
     };
-    let corners: Vec<&rustsram_tech::Corner> =
-        tech.corners.iter().filter(|c| c.timing_view).collect();
-    if corners.is_empty() {
-        return Err(FlowError::Unsupported(format!(
-            "{}: no corner has a timing view",
-            tech.name
-        )));
-    }
     let mut results = Vec::with_capacity(corners.len());
-    for batch in corners.chunks(options.threads.max(1) as usize) {
+    for batch in corners.chunks(corner_workers.max(1) as usize) {
         let batch_results: Vec<_> = std::thread::scope(|scope| {
             let handles: Vec<_> = batch
                 .iter()

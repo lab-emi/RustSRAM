@@ -103,6 +103,7 @@ fn register_files_simulate_correctly_after_layout() {
             every_word: spec.words <= CircuitOptions::EVERY_WORD_LIMIT,
             timeout_s: None,
             sample_fraction: rustsram_verify::circuit::Timeline::BEFORE_INPUTS,
+            device: rusteda_compute::device::DeviceChoice::Cpu,
         };
         let record = check(
             &spec,

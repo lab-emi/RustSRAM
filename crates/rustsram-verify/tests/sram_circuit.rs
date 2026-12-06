@@ -119,6 +119,7 @@ fn srams_simulate_correctly_after_layout() {
             every_word,
             timeout_s: None,
             sample_fraction: rustsram_verify::circuit::Timeline::BEFORE_NEXT_EDGE,
+            device: rusteda_compute::device::DeviceChoice::Cpu,
         };
         let record = check(
             &spec,

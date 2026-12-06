@@ -858,6 +858,18 @@ pub fn bitcell_leakage(
     ports: u32,
     dir: &Path,
 ) -> Result<f64, String> {
+    bitcell_leakage_with(tech, pdk_root, corner, ports, dir, Limits::DECK)
+}
+
+/// [`bitcell_leakage`] with explicit simulator limits and compute scheduling policy.
+pub fn bitcell_leakage_with(
+    tech: &Tech,
+    pdk_root: &Path,
+    corner: &Corner,
+    ports: u32,
+    dir: &Path,
+    limits: Limits,
+) -> Result<f64, String> {
     let kit = match ports {
         2 => tech.bitcell_kit_2p.as_ref(),
         _ => tech.bitcell_kit.as_ref(),
@@ -950,7 +962,7 @@ pub fn bitcell_leakage(
         let deck = "bitcell.spice";
         let log = dir.join("bitcell.log");
         fs::write(dir.join(deck), &op_deck).map_err(|e| e.to_string())?;
-        let op = simulator::operating_point(tech, pdk_root, dir, deck, &log, Limits::DECK)
+        let op = simulator::operating_point(tech, pdk_root, dir, deck, &log, limits)
             .map_err(|e| e.to_string())?;
         let op_value = |name: &str| op.value(name).map_err(|e| e.to_string());
         let op_held = [("xa", &first, &second), ("xb", &second, &first)]
@@ -984,7 +996,7 @@ pub fn bitcell_leakage(
                 tdeck,
                 "bitcell_tran.raw",
                 &tlog,
-                Limits::DECK,
+                limits,
             )
             .map_err(|e| e.to_string())?;
             let final_val = |name: &str| -> Result<f64, String> {
@@ -1043,7 +1055,7 @@ pub fn bitcell_leakage(
         &["-n".into(), "-b".into(), "bitcell.spice".into()],
         dir,
         &log,
-        Limits::DECK,
+        limits,
     )
     .map_err(|e| e.to_string())?;
     let text = fs::read_to_string(&log).map_err(|e| e.to_string())?;
@@ -1096,6 +1108,18 @@ pub fn drawn_leakage(
     corner: &Corner,
     cell: &rustsram_cells::periphery::PeripheryCell,
     dir: &Path,
+) -> Result<f64, String> {
+    drawn_leakage_with(tech, pdk_root, corner, cell, dir, Limits::DECK)
+}
+
+/// [`drawn_leakage`] with explicit simulator limits and compute scheduling policy.
+pub fn drawn_leakage_with(
+    tech: &Tech,
+    pdk_root: &Path,
+    corner: &Corner,
+    cell: &rustsram_cells::periphery::PeripheryCell,
+    dir: &Path,
+    limits: Limits,
 ) -> Result<f64, String> {
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let name = &cell.cell.name;
@@ -1157,7 +1181,7 @@ pub fn drawn_leakage(
     let current = if simulator::is_native(tech) {
         writeln!(s, ".op\n.end").unwrap();
         fs::write(dir.join(&deck), s).map_err(|e| e.to_string())?;
-        let op = simulator::operating_point(tech, pdk_root, dir, &deck, &log, Limits::DECK)
+        let op = simulator::operating_point(tech, pdk_root, dir, &deck, &log, limits)
             .map_err(|e| e.to_string())?;
         let mut current = 0.0;
         for source in &sources {
@@ -1184,7 +1208,7 @@ pub fn drawn_leakage(
             &["-n".into(), "-b".into(), deck],
             dir,
             &log,
-            Limits::DECK,
+            limits,
         )
         .map_err(|e| e.to_string())?;
         let text = fs::read_to_string(&log).map_err(|e| e.to_string())?;
@@ -1379,6 +1403,9 @@ fn passes_at(
     )?;
     fs::write(dir.join("tb.spice"), text).map_err(|e| e.to_string())?;
     let log = dir.join("tb.log");
+    let scan_limits = inputs
+        .limits
+        .subdivide(inputs.scan_parallel.clamp(1, SCAN_POINTS));
     let (w, _) = simulator::transient(
         tech,
         inputs.pdk_root,
@@ -1386,7 +1413,7 @@ fn passes_at(
         "tb.spice",
         "tb.raw",
         &log,
-        inputs.limits,
+        scan_limits,
     )
     .map_err(|e| e.to_string())?;
     let outcome = circuit::judge(
@@ -1817,12 +1844,13 @@ fn characterise_port(
         ),
     );
     // ---- pins -------------------------------------------------------------------------------------
-    let loads = reduce::measure_loads(
+    let loads = reduce::measure_loads_with(
         tech,
         inputs.pdk_root,
         corner,
         &reduce::device_classes(&inputs.prepared.whole),
         &dir.join("pin_loads"),
+        inputs.limits,
     )
     .map_err(|e| e.to_string())?;
     let capacitance = pin_capacitance(&inputs.prepared.whole, design, &loads);
@@ -2102,7 +2130,14 @@ fn characterise_port(
         let each = match inputs.periphery.iter().find(|c| c.cell.name == *cell) {
             Some(drawn) => {
                 drawn_cells += *count;
-                drawn_leakage(tech, inputs.pdk_root, corner, drawn, &dir.join("drawn"))?
+                drawn_leakage_with(
+                    tech,
+                    inputs.pdk_root,
+                    corner,
+                    drawn,
+                    &dir.join("drawn"),
+                    inputs.limits,
+                )?
             }
             None => match lib.cell_leakage_w(cell) {
                 Ok(w) => w,
@@ -2125,12 +2160,13 @@ fn characterise_port(
         cell_ports = ports;
     }
     if cells > 0 {
-        leakage += bitcell_leakage(
+        leakage += bitcell_leakage_with(
             tech,
             inputs.pdk_root,
             corner,
             cell_ports,
             &dir.join("bitcell"),
+            inputs.limits,
         )? * cells as f64;
     }
     method.insert(

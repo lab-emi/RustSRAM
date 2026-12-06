@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+use rusteda_compute::device::DeviceChoice;
 use rustsram_cells::{LeafLibrary, PinDir};
 use rustsram_gen::netlist::{BlockKind, Design};
 use rustsram_spec::{CheckRecord, CheckStatus, MemorySpec, Product};
@@ -80,7 +81,7 @@ pub fn simulate_scattered(
     seed: u32,
     scatter: Option<(u32, f64)>,
 ) -> Result<SimCount, ToolError> {
-    simulate_with_backend(
+    simulate_with_options(
         spec,
         design,
         tech,
@@ -91,11 +92,13 @@ pub fn simulate_scattered(
         seed,
         scatter,
         Backend::Referee,
+        tools::default_threads(),
+        DeviceChoice::from_env_or_default(),
     )
 }
 
 #[allow(clippy::too_many_arguments)]
-fn simulate_with_backend(
+fn simulate_with_options(
     spec: &MemorySpec,
     design: &Design,
     tech: &Tech,
@@ -106,6 +109,8 @@ fn simulate_with_backend(
     seed: u32,
     scatter: Option<(u32, f64)>,
     backend: Backend,
+    threads: u32,
+    device: DeviceChoice,
 ) -> Result<SimCount, ToolError> {
     let io = |source| ToolError::Io {
         tool: "filesystem".into(),
@@ -188,7 +193,7 @@ fn simulate_with_backend(
     )
     .map_err(io)?;
     if backend == Backend::Native {
-        let text = native::simulate_logic(tech, pdk_root, dir, SOURCES)?;
+        let text = native::simulate_logic(tech, pdk_root, dir, SOURCES, threads, device)?;
         return parse_result(&text).ok_or_else(|| {
             native::tool_error(
                 SIM,
@@ -414,7 +419,38 @@ pub fn check_with_backend(
     cycles: u32,
     backend: Backend,
 ) -> CheckRecord {
-    let mut record = check_impl(spec, design, tech, cells, pdk_root, dir, cycles, backend);
+    check_with_options(
+        spec,
+        design,
+        tech,
+        cells,
+        pdk_root,
+        dir,
+        cycles,
+        backend,
+        tools::default_threads(),
+        DeviceChoice::from_env_or_default(),
+    )
+}
+
+/// [`check_with_backend`] with explicit worker thread budget and compute device policy for
+/// native `rustsim` runs.
+#[allow(clippy::too_many_arguments)]
+pub fn check_with_options(
+    spec: &MemorySpec,
+    design: &Design,
+    tech: &Tech,
+    cells: &LeafLibrary,
+    pdk_root: &Path,
+    dir: &Path,
+    cycles: u32,
+    backend: Backend,
+    threads: u32,
+    device: DeviceChoice,
+) -> CheckRecord {
+    let mut record = check_impl(
+        spec, design, tech, cells, pdk_root, dir, cycles, backend, threads, device,
+    );
     if backend == Backend::Native {
         let dirs = [dir.join("gates"), dir.join("control")]
             .into_iter()
@@ -442,6 +478,8 @@ fn check_impl(
     dir: &Path,
     cycles: u32,
     backend: Backend,
+    threads: u32,
+    device: DeviceChoice,
 ) -> CheckRecord {
     let mut record = CheckRecord::unverified("not run");
     record.scope.insert(
@@ -483,8 +521,8 @@ fn check_impl(
         }
     }
     let simulate = |design: &Design, dir: &Path, scatter| {
-        simulate_with_backend(
-            spec, design, tech, cells, pdk_root, dir, cycles, 1, scatter, backend,
+        simulate_with_options(
+            spec, design, tech, cells, pdk_root, dir, cycles, 1, scatter, backend, threads, device,
         )
     };
     match simulate(design, &main_dir, None) {

@@ -7,6 +7,7 @@ use std::fs::{self, File};
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
+use rusteda_compute::device::DeviceChoice;
 use rustsram_cells::{LeafLibrary, gds};
 use rustsram_gen::physical::Macro;
 use rustsram_spec::{CheckRecord, CheckStatus};
@@ -154,9 +155,10 @@ fn reported<T: for<'a> Deserialize<'a>>(
     args: &[String],
     dir: &Path,
     report: &Path,
+    limits: Limits,
 ) -> Result<(i32, T), String> {
     let log = report.with_extension("log");
-    let code = match tools::run_with_stdout(tool, args, dir, report, &log, Limits::DECK) {
+    let code = match tools::run_with_stdout(tool, args, dir, report, &log, limits) {
         Ok(_) => 0,
         Err(ToolError::Failed {
             status: code @ (1 | 2),
@@ -186,14 +188,25 @@ pub(crate) fn simulate_logic(
     pdk_root: &Path,
     dir: &Path,
     files: &[&str],
+    threads: u32,
+    device: DeviceChoice,
 ) -> Result<String, ToolError> {
     let report = dir.join("rustsim.json");
     let log = dir.join("rustsim.log");
+    let threads = if threads == 0 {
+        tools::default_threads()
+    } else {
+        threads
+    };
     let mut args = vec![
         "run".into(),
         "--top".into(),
         "tb".into(),
         "--json".into(),
+        "--threads".into(),
+        threads.to_string(),
+        "--device".into(),
+        device.name().into(),
         "--define".into(),
         "RUSTSRAM_DIRECTIONAL_SWITCHES".into(),
     ];
@@ -210,7 +223,8 @@ pub(crate) fn simulate_logic(
             .map(|file| path(&pdk_root.join(file))),
     );
     args.extend(files.iter().map(|&file| file.into()));
-    let run = tools::run_with_stdout(SIM, &args, dir, &report, &log, Limits::SMALL);
+    let limits = Limits::SMALL.with_compute(device, Some(threads));
+    let run = tools::run_with_stdout(SIM, &args, dir, &report, &log, limits);
     if let Err(error) = run {
         return Err(read_report::<SimReport>(&report)
             .ok()
@@ -257,8 +271,16 @@ fn drc(
     suite: &str,
     dir: &Path,
     threads: u32,
+    device: DeviceChoice,
 ) -> Result<DrcReport, String> {
     let report = dir.join("drc.json");
+    let threads = if threads == 0 {
+        tools::default_threads()
+    } else {
+        threads
+    }
+    .clamp(1, 64);
+    let limits = Limits::DECK.with_compute(device, Some(threads));
     let (code, report): (_, DrcReport) = reported(
         DRC,
         &[
@@ -273,6 +295,8 @@ fn drc(
             suite.into(),
             "--threads".into(),
             threads.to_string(),
+            "--device".into(),
+            device.name().into(),
             "--max-input-bytes".into(),
             LIMITS.input_bytes.to_string(),
             "--max-shapes".into(),
@@ -289,6 +313,7 @@ fn drc(
         ],
         dir,
         &report,
+        limits,
     )?;
     if report.schema != "rusteda.v1" {
         return Err(format!("{DRC}: unknown report schema {}", report.schema));
@@ -454,9 +479,16 @@ fn lvs(
     schematic: &Path,
     dir: &Path,
     threads: u32,
+    device: DeviceChoice,
 ) -> Result<LvsReport, String> {
     let report = dir.join("lvs.json");
     let limits = dir.join("limits.json");
+    let threads = if threads == 0 {
+        tools::default_threads()
+    } else {
+        threads
+    }
+    .clamp(1, 256);
     fs::write(
         &limits,
         serde_json::json!({
@@ -490,11 +522,14 @@ fn lvs(
         "--flat".into(),
         "--threads".into(),
         threads.to_string(),
+        "--device".into(),
+        device.name().into(),
         "--limits".into(),
         path(&limits),
         "--json".into(),
     ]);
-    let (code, report): (_, LvsReport) = reported(LVS, &args, dir, &report)?;
+    let run_limits = Limits::DECK.with_compute(device, Some(threads));
+    let (code, report): (_, LvsReport) = reported(LVS, &args, dir, &report, run_limits)?;
     if report.schema != "rusteda.v1" {
         return Err(format!("{LVS}: unknown report schema {}", report.schema));
     }
@@ -539,6 +574,32 @@ pub fn physical_gates(
     dir: &Path,
     threads: u32,
 ) -> BTreeMap<String, CheckRecord> {
+    physical_gates_with_device(
+        m,
+        tech,
+        cells,
+        gds,
+        cdl,
+        base,
+        dir,
+        threads,
+        DeviceChoice::from_env_or_default(),
+    )
+}
+
+/// [`physical_gates`] with an explicit compute accelerator policy propagated to `rustdrc`,
+/// `rustrcx`, and `rustlvs`.
+pub fn physical_gates_with_device(
+    m: &Macro,
+    tech: &Tech,
+    cells: &LeafLibrary,
+    gds: &Path,
+    cdl: &Path,
+    base: &Path,
+    dir: &Path,
+    threads: u32,
+    device: DeviceChoice,
+) -> BTreeMap<String, CheckRecord> {
     let mut out = BTreeMap::new();
     let gds = gds.canonicalize();
     let cdl = cdl.canonicalize();
@@ -551,7 +612,7 @@ pub fn physical_gates(
         let result = (|| {
             fs::create_dir_all(&run).map_err(|e| e.to_string())?;
             let gds = gds.as_ref().map_err(ToString::to_string)?;
-            drc(pdk(tech)?, &m.name, gds, suite, &run, threads)
+            drc(pdk(tech)?, &m.name, gds, suite, &run, threads, device)
         })();
         match result {
             Ok(report) => {
@@ -583,7 +644,15 @@ pub fn physical_gates(
                 // Only a passing layout can establish the gate's defect control.
                 if report.ok {
                     match control(m, tech, cells, &control_dir, defect_of(suite)).and_then(|gds| {
-                        drc(pdk(tech)?, &m.name, &gds, suite, &control_dir, threads)
+                        drc(
+                            pdk(tech)?,
+                            &m.name,
+                            &gds,
+                            suite,
+                            &control_dir,
+                            threads,
+                            device,
+                        )
                     }) {
                         Ok(report) => {
                             record.control_rejected = Some(!report.ok);
@@ -615,7 +684,7 @@ pub fn physical_gates(
     let mut record = CheckRecord::unverified("RustLVS did not return a verdict");
     record.tool = format!("{RCX}; {LVS}");
     let compare = |gds: &Path, dir: &Path| {
-        let ext = extract::extract_native(tech, gds, &m.name, dir, threads, false)
+        let ext = extract::extract_native(tech, gds, &m.name, dir, threads, device, false)
             .map_err(|e| e.to_string())?;
         lvs(
             tech,
@@ -624,6 +693,7 @@ pub fn physical_gates(
             cdl.as_ref().map_err(ToString::to_string)?,
             dir,
             threads,
+            device,
         )
     };
     let result = gds

@@ -355,7 +355,9 @@ fn liberty_timing_matches_ngspice_47_on_the_same_extraction() {
         &dir.join("runs"),
         CharacterizeOptions {
             backend: Backend::Native,
+            device: rusteda_compute::device::DeviceChoice::Cpu,
             threads: 2,
+            total_threads: 2,
             period_ps: None,
             critical_path: Some(true),
             simulation_timeout_s: Some(600),

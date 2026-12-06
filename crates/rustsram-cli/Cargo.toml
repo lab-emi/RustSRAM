@@ -24,6 +24,7 @@ rustsram-views.workspace = true
 rustsram-verify.workspace = true
 rustsram-char.workspace = true
 rusteda-workspace.workspace = true
+rusteda-compute.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true

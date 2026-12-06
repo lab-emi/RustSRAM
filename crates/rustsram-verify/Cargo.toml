@@ -12,6 +12,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+rusteda-compute.workspace = true
 rustsram-spec.workspace = true
 rustsram-tech.workspace = true
 rustsram-cells.workspace = true

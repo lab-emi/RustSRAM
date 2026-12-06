@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use rusteda_compute::device::DeviceChoice;
 use rustsram_gen::netlist::{Design, PortDir, PortKind};
 use rustsram_spec::{CheckRecord, CheckStatus, FileRecord, MemorySpec, Ports, Product};
 use rustsram_tech::{Corner, Tech, sha256_file};
@@ -1073,6 +1074,8 @@ pub struct CircuitOptions {
     /// Fraction of the period after the rising clock edge at which outputs are sampled
     /// ([`Timeline::BEFORE_INPUTS`] or [`Timeline::BEFORE_NEXT_EDGE`]).
     pub sample_fraction: f64,
+    /// Compute accelerator policy propagated to native RustEDA child tools.
+    pub device: DeviceChoice,
 }
 
 impl CircuitOptions {
@@ -1128,6 +1131,38 @@ pub fn prepare(
     probe: Option<Probe<'_>>,
     dir: &Path,
 ) -> Result<Prepared, String> {
+    prepare_with(
+        name,
+        ports,
+        tech,
+        pdk_root,
+        gds,
+        probe,
+        dir,
+        tools::default_threads(),
+        DeviceChoice::from_env_or_default(),
+    )
+}
+
+/// [`prepare`] with explicit worker thread budget and compute device policy propagated to
+/// native extraction (`rustrcx`) and load-measurement (`rustspice`) child processes.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_with(
+    name: &str,
+    ports: &[String],
+    tech: &Tech,
+    pdk_root: &Path,
+    gds: &Path,
+    probe: Option<Probe<'_>>,
+    dir: &Path,
+    threads: u32,
+    device: DeviceChoice,
+) -> Result<Prepared, String> {
+    let effective_threads = if threads == 0 {
+        tools::default_threads()
+    } else {
+        threads
+    };
     let native = tech.extract.tool == RCX;
     let read = |file: &Path| {
         if native {
@@ -1136,8 +1171,16 @@ pub fn prepare(
             PostLayout::read(file, name, ports)
         }
     };
-    let extraction = extract::extract(tech, pdk_root, gds, name, &dir.join("extract"))
-        .map_err(|e| e.to_string())?;
+    let extraction = extract::extract_with(
+        tech,
+        pdk_root,
+        gds,
+        name,
+        &dir.join("extract"),
+        effective_threads,
+        device,
+    )
+    .map_err(|e| e.to_string())?;
     if let Some(missing) = ports.iter().find(|p| !extraction.ports.contains(p)) {
         return Err(format!("port {missing} is not labelled in the layout"));
     }
@@ -1153,8 +1196,16 @@ pub fn prepare(
                 extract::count(&extraction.netlist)
             }
             .map_err(|e| e.to_string())?;
-            let labelled = extract::extract(tech, pdk_root, probe.gds, name, &dir.join("probe"))
-                .map_err(|e| format!("labelled layout: {e}"))?;
+            let labelled = extract::extract_with(
+                tech,
+                pdk_root,
+                probe.gds,
+                name,
+                &dir.join("probe"),
+                effective_threads,
+                device,
+            )
+            .map_err(|e| format!("labelled layout: {e}"))?;
             if (!native && labelled.ports != extraction.ports)
                 || ports.iter().any(|p| !labelled.ports.contains(p))
             {
@@ -1178,6 +1229,7 @@ pub fn prepare(
     let mut netlists: BTreeMap<String, (PostLayout, PathBuf)> = BTreeMap::new();
     let mut fewer: BTreeMap<String, (PostLayout, PathBuf)> = BTreeMap::new();
     let mut summary = None;
+    let load_limits = Limits::DECK.with_compute(device, Some(effective_threads));
     match probe.and_then(|p| p.reduction) {
         None => {
             let dut = dir.join("dut.spice");
@@ -1190,12 +1242,13 @@ pub fn prepare(
             let classes = reduce::device_classes(&post);
             for corner in &tech.corners {
                 let at = |e: String| format!("critical path at {}: {e}", corner.name);
-                let loads = reduce::measure_loads(
+                let loads = reduce::measure_loads_with(
                     tech,
                     pdk_root,
                     corner,
                     &classes,
                     &dir.join("loads").join(&corner.name),
+                    load_limits,
                 )
                 .map_err(|e| at(e.to_string()))?;
                 let (reduced, removed) = reduce::reduce_with_observed(
@@ -1450,7 +1503,17 @@ pub fn check(
     };
     let ports: Vec<String> = design.ports.iter().map(|p| p.name.clone()).collect();
     let observe: &[String] = probe.map_or(&[], |p| p.observe);
-    let prepared = match prepare(&spec.name, &ports, tech, pdk_root, gds, probe, dir) {
+    let prepared = match prepare_with(
+        &spec.name,
+        &ports,
+        tech,
+        pdk_root,
+        gds,
+        probe,
+        dir,
+        options.threads,
+        options.device,
+    ) {
         Ok(p) => p,
         Err(e) => {
             fail(&mut record, e);
@@ -1540,14 +1603,20 @@ pub fn check(
         lead: Timeline::POWER_UP_PERIODS * period_of(corner) * 1e-12,
     };
     let work = simulated as f64 * vectors.cycles.len() as f64;
-    let limits = Limits {
+    let effective_threads = if options.threads == 0 {
+        tools::default_threads()
+    } else {
+        options.threads
+    };
+    let mut limits = Limits {
         timeout_s: options.timeout_s.unwrap_or_else(|| {
             Limits::DECK
                 .timeout_s
                 .max((work * CircuitOptions::SECONDS_PER_DEVICE_CYCLE) as u64)
         }),
         ..Limits::DECK
-    };
+    }
+    .with_compute(options.device, None);
     record.scope.insert(
         "run_limit".into(),
         format!(
@@ -1580,6 +1649,11 @@ pub fn check(
             return record;
         }
     }
+    let total_jobs = all.len() + usize::from(control.is_some());
+    let workers = (effective_threads as usize).clamp(1, total_jobs.max(1));
+    let per_worker_threads = tools::child_thread_budget(effective_threads, workers);
+    limits.child_threads = Some(per_worker_threads);
+    let limits = limits;
     let mut jobs: Vec<Box<dyn FnOnce() -> Result<Outcome, ToolError> + Send + '_>> = Vec::new();
     for point in &all {
         let (post, dut) = &netlists[&point.corner.name];
@@ -1625,7 +1699,7 @@ pub fn check(
             )
         }));
     }
-    let mut results = run_all(options.threads.max(1) as usize, jobs);
+    let mut results = run_all(workers, jobs);
     let control_result = control
         .as_ref()
         .map(|_| results.pop().expect("the control ran"));

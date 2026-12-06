@@ -201,6 +201,18 @@ pub fn measure_loads(
     classes: &BTreeSet<DeviceClass>,
     dir: &Path,
 ) -> Result<Loads, ToolError> {
+    measure_loads_with(tech, pdk_root, corner, classes, dir, Limits::DECK)
+}
+
+/// [`measure_loads`] with explicit simulator resource limits and compute scheduling policy.
+pub fn measure_loads_with(
+    tech: &Tech,
+    pdk_root: &Path,
+    corner: &Corner,
+    classes: &BTreeSet<DeviceClass>,
+    dir: &Path,
+    limits: Limits,
+) -> Result<Loads, ToolError> {
     let tool = tech.simulation.tool.as_str();
     let bad = |message: String| ToolError::Io {
         tool: tool.to_string(),
@@ -311,7 +323,7 @@ pub fn measure_loads(
             "loads.spice",
             "loads.raw",
             &log,
-            Limits::DECK,
+            limits,
         )?;
         if waves.end() < 550e-12 {
             return Err(bad("capacitance measurement ended early".into()));
@@ -338,7 +350,7 @@ pub fn measure_loads(
             &["-n".into(), "-b".into(), "loads.spice".into()],
             dir,
             &log,
-            Limits::DECK,
+            limits,
         )?;
         let text = fs::read_to_string(&log).map_err(io)?;
         for line in text.lines() {

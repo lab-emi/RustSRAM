@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `rustsram`: the memory compiler of RustEDA.
 //!
-//! Every command works on a workspace directory (`--workspace`), holds no state outside it,
-//! never prompts, and prints one `rusteda.v1` JSON envelope. A command that changes the
+//! Every workspace command works on a workspace directory (`-w` / `--workspace`), holds no
+//! state outside it, never prompts, and prints one `rusteda.v1` JSON envelope by default
+//! (or a concise human-readable summary with `--format text`). A command that changes the
 //! workspace names the revision it starts from (`--base-rev`) and fails with
 //! `REVISION_CONFLICT` if that is no longer HEAD.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
+use rusteda_compute::device::{DeviceChoice, WorkloadProfile, select_device};
 use rusteda_workspace::{
     Envelope, Error, ErrorCode, ErrorInfo, Invocation, JsonMap, JsonStyle, Result, Rev, Revision,
     Txn, Workspace, exit, hash,
@@ -20,22 +24,164 @@ use rustsram_cells::LeafLibrary;
 use rustsram_char::model::Characterisation;
 use rustsram_char::sizing::{self, Targets, Timing};
 use rustsram_cli::flow::{self, Compiled};
+use rustsram_cli::spec_schema::{
+    self, BUILTIN_PDKS, PORTS_GRAMMAR, default_macro_name, render_schema_text,
+    render_starter_spec_toml,
+};
 use rustsram_gen::sram::SramOptions;
-use rustsram_spec::{CheckRecord, CheckStatus, Manifest, MemorySpec};
+use rustsram_spec::{CheckRecord, CheckStatus, Manifest, MemorySpec, Ports, Product, WriteMask};
 use rustsram_tech::Tech;
 use rustsram_verify::native::Backend;
+use rustsram_verify::tools;
 
 const TOOL: &str = "rustsram";
 const SRAM_OPTIONS_FILE: &str = "sram-options.json";
+
+const ROOT_AFTER_HELP: &str = "\
+Getting Started:
+  # 1. Inspect the spec.toml schema and port grammar (1rw | 2rw | <N>r<M>w)
+  rustsram schema
+
+  # 2. Generate a starter SRAM specification
+  rustsram init-spec --pdk ihp-sg13g2 --words 64 --bits 8 --ports 1rw --column-mux 4 --out spec.toml
+
+  # 3. Initialize a workspace and compile the macro (-w works before or after the subcommand)
+  rustsram init -w ws
+  rustsram -w ws compile --base-rev rev0 --spec spec.toml --pdk-root \"$RUSTSRAM_PDK_ROOT\"
+
+  # 4. Characterize Liberty views and run verification gates with native RustEDA tools
+  rustsram -w ws characterize --base-rev rev1 --macro sram_64x8_1rw_mux4 --backend native --device auto --threads 0
+  rustsram -w ws verify --base-rev rev2 --macro sram_64x8_1rw_mux4 --backend native --device auto --threads 0
+
+  # 5. Inspect workspace status in text mode or export a verified release bundle
+  rustsram -w ws status --format text
+  rustsram -w ws release --macro sram_64x8_1rw_mux4 --out release_bundle";
+
+const COMPILE_AFTER_HELP: &str = "\
+Examples:
+  rustsram -w ws compile --base-rev rev0 --spec spec.toml --pdk-root \"$RUSTSRAM_PDK_ROOT\"
+  rustsram compile -w ws --base-rev rev0 --spec spec.toml --tech custom.toml --format text";
+
+const VERIFY_AFTER_HELP: &str = "\
+Examples:
+  rustsram -w ws verify --base-rev rev1 --macro sram_64x8_mux4 --backend native --device auto --threads 0
+  rustsram verify -w ws --base-rev rev1 --macro sram_64x8_mux4 --skip-simulation --format text";
+
+const CHARACTERIZE_AFTER_HELP: &str = "\
+Examples:
+  rustsram -w ws characterize --base-rev rev1 --macro sram_64x8_mux4 --backend native --device auto --threads 0
+  rustsram characterize -w ws --base-rev rev1 --macro sram_64x8_mux4 --no-period-scan --threads 4";
+
+const INIT_SPEC_AFTER_HELP: &str = "\
+Examples:
+  # Write a 64x8 single-port SRAM spec to a file
+  rustsram init-spec --pdk ihp-sg13g2 --words 64 --bits 8 --ports 1rw --column-mux 4 --out spec.toml
+
+  # Print a 2r1w register file spec to stdout
+  rustsram init-spec --pdk sky130hd --product regfile --words 32 --bits 32 --ports 2r1w --chip-enable";
+
+/// Compute accelerator target for native RustEDA child tools.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum DeviceArg {
+    Cpu,
+    Gpu,
+    Auto,
+    Metal,
+    Cuda,
+}
+
+impl From<DeviceArg> for DeviceChoice {
+    fn from(value: DeviceArg) -> Self {
+        match value {
+            DeviceArg::Cpu => Self::Cpu,
+            DeviceArg::Gpu => Self::Gpu,
+            DeviceArg::Auto => Self::Auto,
+            DeviceArg::Metal => Self::Metal,
+            DeviceArg::Cuda => Self::Cuda,
+        }
+    }
+}
+
+/// Output format for stdout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum OutputFormat {
+    Text,
+    Json,
+}
+
+/// Product kind for `init-spec`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum ProductArg {
+    Sram,
+    Regfile,
+}
+
+impl From<ProductArg> for Product {
+    fn from(value: ProductArg) -> Self {
+        match value {
+            ProductArg::Sram => Self::Sram,
+            ProductArg::Regfile => Self::Regfile,
+        }
+    }
+}
+
+/// Write mask granularity for `init-spec`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum WriteMaskArg {
+    None,
+    Bit,
+    Byte,
+}
+
+impl From<WriteMaskArg> for WriteMask {
+    fn from(value: WriteMaskArg) -> Self {
+        match value {
+            WriteMaskArg::None => Self::None,
+            WriteMaskArg::Bit => Self::Bit,
+            WriteMaskArg::Byte => Self::Byte,
+        }
+    }
+}
 
 #[derive(Parser, Debug)]
 #[command(
     name = "rustsram",
     version,
-    about = "The memory compiler of RustEDA",
+    about = "The memory compiler of RustEDA (SRAM and register-file layout, characterization, and verification)",
+    after_help = ROOT_AFTER_HELP,
     disable_help_subcommand = true
 )]
 struct Cli {
+    /// Workspace directory (accepted before or after any workspace subcommand).
+    #[arg(short = 'w', long, global = true, value_name = "DIR")]
+    workspace: Option<PathBuf>,
+
+    /// Compute accelerator policy propagated to native RustEDA tools (env: RUSTEDA_DEVICE).
+    #[arg(
+        long,
+        global = true,
+        env = "RUSTEDA_DEVICE",
+        value_enum,
+        default_value_t = DeviceArg::Cpu
+    )]
+    device: DeviceArg,
+
+    /// Worker thread budget (`0` = all logical CPUs, default: 0).
+    #[arg(long, global = true, value_name = "N")]
+    threads: Option<u32>,
+
+    /// Output format on stdout (default: json for workspace commands, text for schema/init-spec).
+    #[arg(long, global = true, value_enum)]
+    format: Option<OutputFormat>,
+
+    /// Suppress informational messages on stderr.
+    #[arg(short = 'q', long, global = true)]
+    quiet: bool,
+
+    /// Print compute scheduling and thread-budget diagnostics to stderr.
+    #[arg(short = 'v', long, global = true)]
+    verbose: bool,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -43,20 +189,15 @@ struct Cli {
 #[derive(Subcommand, Debug)]
 enum Command {
     /// Create an empty workspace.
-    Init {
-        /// Workspace directory.
-        #[arg(short = 'w', long)]
-        workspace: PathBuf,
-    },
+    Init {},
+
     /// Compile a specification into the views of a macro.
+    #[command(after_help = COMPILE_AFTER_HELP)]
     Compile {
-        /// Workspace directory.
-        #[arg(short = 'w', long)]
-        workspace: PathBuf,
         /// Revision the command starts from; must be HEAD.
         #[arg(long)]
         base_rev: String,
-        /// Specification file (TOML).
+        /// Specification file (TOML). Run `rustsram schema` to view the schema.
         #[arg(long)]
         spec: PathBuf,
         /// Technology description; default: the one shipped for the PDK the specification names.
@@ -66,11 +207,10 @@ enum Command {
         #[arg(long)]
         pdk_root: Option<PathBuf>,
     },
+
     /// Run every acceptance gate on a compiled macro, each with a defect control.
+    #[command(after_help = VERIFY_AFTER_HELP)]
     Verify {
-        /// Workspace directory.
-        #[arg(short = 'w', long)]
-        workspace: PathBuf,
         /// Revision the command starts from; must be HEAD.
         #[arg(long)]
         base_rev: String,
@@ -83,9 +223,6 @@ enum Command {
         /// Verification backend: native (RustEDA) or referee (PDK tools).
         #[arg(long, default_value = "referee")]
         backend: Backend,
-        /// Threads of a deck run, and circuit simulations at a time.
-        #[arg(long, default_value_t = 4)]
-        threads: u32,
         /// Random cycles of the gate-level comparison with the Verilog model.
         #[arg(long, default_value_t = 3000)]
         cycles: u32,
@@ -129,11 +266,10 @@ enum Command {
         #[arg(long)]
         keep_scratch: bool,
     },
+
     /// Characterise a compiled macro into Liberty views, one per corner with a timing view.
+    #[command(after_help = CHARACTERIZE_AFTER_HELP)]
     Characterize {
-        /// Workspace directory.
-        #[arg(short = 'w', long)]
-        workspace: PathBuf,
         /// Revision the command starts from; must be HEAD.
         #[arg(long)]
         base_rev: String,
@@ -155,9 +291,6 @@ enum Command {
         /// Maximum output slew over the generated Liberty tables, in picoseconds.
         #[arg(long, requires = "size_periphery")]
         output_slew_ps: Option<f64>,
-        /// Corners simulated at a time.
-        #[arg(long, default_value_t = 3)]
-        threads: u32,
         /// Clock period of the runs in picoseconds; default: the technology's value.
         #[arg(long)]
         period_ps: Option<f64>,
@@ -175,32 +308,28 @@ enum Command {
         /// simulating at shorter periods (seven runs less per corner, a longer period).
         #[arg(long)]
         no_period_scan: bool,
-        /// Periods of the scan simulated at a time per corner (the runs at a time are this
-        /// times `--threads`).
+        /// Periods of the scan simulated at a time per corner (child thread pools are
+        /// automatically budgeted so concurrent processes do not oversubscribe CPU cores).
         #[arg(long, default_value_t = 4)]
         scan_parallel: usize,
         /// Directory for the work files of the run; default: the system's temporary
-        /// directory.
+        /// directory. A subdirectory is created in it and removed when the command ends.
         #[arg(long)]
         scratch: Option<PathBuf>,
         /// Keep the work files after the command ends.
         #[arg(long)]
         keep_scratch: bool,
     },
+
     /// Show the macros of a revision and the state of their checks.
     Status {
-        /// Workspace directory.
-        #[arg(short = 'w', long)]
-        workspace: PathBuf,
         /// Revision to read.
         #[arg(long, default_value = "HEAD")]
         rev: String,
     },
+
     /// Write the release bundle of a macro; refused unless every gate passed.
     Release {
-        /// Workspace directory.
-        #[arg(short = 'w', long)]
-        workspace: PathBuf,
         /// Revision to read.
         #[arg(long, default_value = "HEAD")]
         rev: String,
@@ -211,12 +340,136 @@ enum Command {
         #[arg(long)]
         out: PathBuf,
     },
+
+    /// Print the documented `spec.toml` schema, port grammar, and valid examples.
+    Schema {},
+
+    /// Generate a validated starter `spec.toml` to `--out` or stdout.
+    #[command(name = "init-spec", after_help = INIT_SPEC_AFTER_HELP)]
+    InitSpec {
+        /// Target PDK (built-in: ihp-sg13g2, sky130hd, gf180mcu-7t5v0; or custom via --tech).
+        #[arg(long, default_value = "ihp-sg13g2")]
+        pdk: String,
+        /// Memory architecture: sram or regfile (inferred from --ports when omitted).
+        #[arg(long, value_enum)]
+        product: Option<ProductArg>,
+        /// Logical word depth (>= 2; power of two for SRAM).
+        #[arg(long, default_value_t = 64)]
+        words: u32,
+        /// Bits per word (1..=256).
+        #[arg(long = "bits", alias = "width", default_value_t = 8)]
+        bits: u32,
+        /// Port configuration matching `1rw | 2rw | <N>r<M>w` (e.g. 1rw, 1r1w, 2rw, 2r1w).
+        #[arg(long, default_value = "1rw")]
+        ports: String,
+        /// Macro name (`[A-Za-z][A-Za-z0-9_]{0,63}`); derived automatically when omitted.
+        #[arg(long)]
+        name: Option<String>,
+        /// Column mux factor (1, 2, 4, 8, or 16; must divide --words).
+        #[arg(long = "column-mux", alias = "mux", default_value_t = 1)]
+        column_mux: u32,
+        /// Write mask granularity: none, bit, or byte (byte requires --bits % 8 == 0).
+        #[arg(long, value_enum, default_value_t = WriteMaskArg::None)]
+        write_mask: WriteMaskArg,
+        /// Include an active-high chip enable pin (CE / R_CE).
+        #[arg(long)]
+        chip_enable: bool,
+        /// Register read data at the read clock (register files).
+        #[arg(long)]
+        registered_read: bool,
+        /// Output file path; prints `spec.toml` directly to stdout when omitted.
+        #[arg(short = 'o', long, value_name = "FILE")]
+        out: Option<PathBuf>,
+    },
 }
 
-/// What a command hands back: the envelope and the process exit code.
+/// What a command hands back: the envelope, optional direct text payload, and process exit code.
 struct Outcome {
     envelope: Envelope,
+    raw_text: Option<String>,
     code: i32,
+}
+
+impl Outcome {
+    fn envelope(envelope: Envelope, code: i32) -> Self {
+        Self {
+            envelope,
+            raw_text: None,
+            code,
+        }
+    }
+}
+
+/// Lightweight prescan of raw CLI arguments for clean error envelopes on parse failures.
+#[derive(Debug, Default)]
+struct Prescan {
+    workspace: Option<String>,
+    format: Option<OutputFormat>,
+    command: Option<String>,
+}
+
+fn prescan_args<I: IntoIterator<Item = OsString>>(args: I) -> Prescan {
+    let mut out = Prescan::default();
+    let mut iter = args.into_iter().skip(1);
+    while let Some(arg) = iter.next() {
+        let s = arg.to_string_lossy();
+        if s == "-w" || s == "--workspace" {
+            if let Some(val) = iter.next() {
+                out.workspace = Some(val.to_string_lossy().into_owned());
+            }
+        } else if let Some(val) = s.strip_prefix("--workspace=") {
+            out.workspace = Some(val.to_string());
+        } else if s == "--format" {
+            if let Some(val) = iter.next() {
+                out.format = match val.to_string_lossy().as_ref() {
+                    "text" => Some(OutputFormat::Text),
+                    "json" => Some(OutputFormat::Json),
+                    _ => out.format,
+                };
+            }
+        } else if let Some(val) = s.strip_prefix("--format=") {
+            out.format = match val {
+                "text" => Some(OutputFormat::Text),
+                "json" => Some(OutputFormat::Json),
+                _ => out.format,
+            };
+        } else if !s.starts_with('-') && out.command.is_none() {
+            if matches!(
+                s.as_ref(),
+                "init"
+                    | "compile"
+                    | "verify"
+                    | "characterize"
+                    | "status"
+                    | "release"
+                    | "schema"
+                    | "init-spec"
+            ) {
+                out.command = Some(s.into_owned());
+            }
+        }
+    }
+    out
+}
+
+fn default_format_for_command(command: &Command) -> OutputFormat {
+    match command {
+        Command::Schema {} | Command::InitSpec { .. } => OutputFormat::Text,
+        Command::Init {}
+        | Command::Compile { .. }
+        | Command::Verify { .. }
+        | Command::Characterize { .. }
+        | Command::Status { .. }
+        | Command::Release { .. } => OutputFormat::Json,
+    }
+}
+
+fn require_workspace(workspace: Option<PathBuf>) -> Result<PathBuf> {
+    workspace.ok_or_else(|| {
+        Error::usage(
+            "missing required workspace option: pass -w <DIR> or --workspace <DIR> (before or after the subcommand)",
+        )
+    })
 }
 
 fn invocation(command: &str) -> Invocation {
@@ -289,14 +542,140 @@ fn check_states(manifest: &Manifest) -> BTreeMap<String, String> {
         .collect()
 }
 
+fn log_compute_plan(
+    subcommand: &str,
+    backend: Backend,
+    device: DeviceChoice,
+    threads: u32,
+    extra: &str,
+    verbose: bool,
+    quiet: bool,
+) {
+    if !verbose || quiet {
+        return;
+    }
+    let effective_threads = if threads == 0 {
+        tools::default_threads()
+    } else {
+        threads
+    };
+    let profile = WorkloadProfile::spice_batch_dc(4, 256, 512, effective_threads as usize, true);
+    match select_device(device, &profile) {
+        Ok(decision) => eprintln!(
+            "[{TOOL} {subcommand}] backend={} device={} (resolved={}: {}) threads={effective_threads}{extra}",
+            backend.name(),
+            device.name(),
+            decision.selected.name(),
+            decision.reason,
+        ),
+        Err(err) => eprintln!(
+            "[{TOOL} {subcommand}] backend={} device={} (scheduler note: {err}) threads={effective_threads}{extra}",
+            backend.name(),
+            device.name(),
+        ),
+    }
+}
+
 fn init(workspace: PathBuf) -> Result<Outcome> {
     let done = Workspace::init(&workspace, &invocation("rustsram init"))?;
     let mut envelope = Envelope::new("rustsram init");
     envelope.workspace = Some(workspace.display().to_string());
     envelope.new_rev = Some(done.workspace.head()?);
     envelope.diagnostics = done.warnings;
+    Ok(Outcome::envelope(envelope, exit::OK))
+}
+
+fn schema_cmd() -> Result<Outcome> {
+    let schema = spec_schema::spec_schema();
+    let mut envelope = Envelope::new("rustsram schema");
+    envelope.set("spec_schema", &schema)?;
     Ok(Outcome {
         envelope,
+        raw_text: Some(render_schema_text()),
+        code: exit::OK,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn init_spec_cmd(
+    pdk: String,
+    product: Option<ProductArg>,
+    words: u32,
+    bits: u32,
+    ports_str: String,
+    name: Option<String>,
+    column_mux: u32,
+    write_mask: WriteMaskArg,
+    chip_enable: bool,
+    registered_read: bool,
+    out: Option<PathBuf>,
+    quiet: bool,
+) -> Result<Outcome> {
+    let ports: Ports = ports_str.parse().map_err(|e: String| {
+        Error::input_rejected(format!(
+            "{e} (valid grammar: {PORTS_GRAMMAR}; run `rustsram schema` for details)"
+        ))
+    })?;
+    let product: Product = match product {
+        Some(p) => p.into(),
+        None => match ports {
+            Ports::Rw1 | Ports::Rw2 | Ports::ReadWrite { read: 1, write: 1 } => Product::Sram,
+            Ports::ReadWrite { .. } => Product::Regfile,
+        },
+    };
+    let name = name.unwrap_or_else(|| default_macro_name(product, words, bits, ports, column_mux));
+    let spec = MemorySpec {
+        name,
+        product,
+        pdk,
+        words,
+        width: bits,
+        ports,
+        column_mux,
+        write_mask: write_mask.into(),
+        registered_read,
+        chip_enable,
+    };
+    spec.validate().map_err(|e| {
+        Error::input_rejected(format!("{e} (run `rustsram schema` to see allowed values)"))
+    })?;
+    let toml = render_starter_spec_toml(&spec);
+    if let Some(ref path) = out {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
+        }
+        write(path, toml.as_bytes())?;
+    }
+    let org = spec.organisation();
+    let mut envelope = Envelope::new("rustsram init-spec");
+    envelope.set("spec", &spec)?;
+    envelope.set("organisation", &org)?;
+    envelope.set("builtin_pdk", &BUILTIN_PDKS.contains(&spec.pdk.as_str()))?;
+    if let Some(ref path) = out {
+        envelope.set("path", &path.display().to_string())?;
+    }
+    envelope.set("toml", &toml)?;
+    let raw_text = match &out {
+        None => Some(toml),
+        Some(path) if quiet => Some(String::new()),
+        Some(path) => Some(format!(
+            "Wrote {} ({}, pdk={}, {}x{} {}, {} rows x {} cols, {} bits)\n",
+            path.display(),
+            spec.name,
+            spec.pdk,
+            spec.words,
+            spec.width,
+            spec.ports,
+            org.rows,
+            org.columns,
+            org.bits,
+        )),
+    };
+    Ok(Outcome {
+        envelope,
+        raw_text,
         code: exit::OK,
     })
 }
@@ -315,8 +694,9 @@ fn load_tech(spec: &MemorySpec, tech_file: Option<&Path>) -> Result<(Tech, Strin
             ),
             None => {
                 return Err(Error::input_rejected(format!(
-                    "no technology description is shipped for PDK {}; give --tech",
-                    spec.pdk
+                    "no technology description is shipped for PDK {}; give --tech (built-in PDKs: {})",
+                    spec.pdk,
+                    BUILTIN_PDKS.join(", ")
                 )));
             }
         },
@@ -427,10 +807,7 @@ fn compile(
         "--macro",
         &spec.name,
     ]);
-    Ok(Outcome {
-        envelope,
-        code: exit::OK,
-    })
+    Ok(Outcome::envelope(envelope, exit::OK))
 }
 
 /// Reads the manifest of a macro from a revision.
@@ -535,7 +912,7 @@ fn characterize_in(
         sram_options,
     } = stored_macro(&base, name, pdk_root)?;
     if sizing_targets.is_some()
-        && (spec.product != rustsram_spec::Product::Sram || options.backend != Backend::Native)
+        && (spec.product != Product::Sram || options.backend != Backend::Native)
     {
         return Err(Error::input_rejected(
             "periphery sizing requires an SRAM and --backend native",
@@ -605,8 +982,6 @@ fn characterize_in(
     }
     let upstream = txn.upstream(&[&views])?;
     txn.add_dir(&table, &table, upstream)?;
-    // The views are part of the macro: the manifest names them. Checks recorded before
-    // were made without them and no longer describe the macro.
     manifest.views.retain(|key, _| !key.starts_with("liberty_"));
     for view in &done.views {
         let file = format!("{}.lib", view.library_name());
@@ -633,6 +1008,7 @@ fn characterize_in(
     Ok((manifest, done.views))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn characterize(
     workspace: PathBuf,
     base_rev: String,
@@ -673,7 +1049,6 @@ fn characterize(
     envelope.base_rev = Some(done.base);
     envelope.new_rev = Some(done.rev);
     envelope.set("macro", &name)?;
-    // Per corner: the numbers a reader looks at first, in the units of the views.
     let mut summary = BTreeMap::new();
     for view in &views {
         let mut entry: BTreeMap<String, f64> = BTreeMap::new();
@@ -727,10 +1102,7 @@ fn characterize(
         "--macro",
         &name,
     ]);
-    Ok(Outcome {
-        envelope,
-        code: exit::OK,
-    })
+    Ok(Outcome::envelope(envelope, exit::OK))
 }
 
 fn verify_in(
@@ -855,7 +1227,7 @@ fn verify(
         ),
     ]))?)?;
     envelope.diagnostics = done.warnings;
-    Ok(Outcome { envelope, code })
+    Ok(Outcome::envelope(envelope, code))
 }
 
 /// Macro names of a revision: one per `manifest-<name>` table.
@@ -897,10 +1269,7 @@ fn status(workspace: PathBuf, rev: String) -> Result<Outcome> {
     envelope.workspace = Some(workspace.display().to_string());
     envelope.rev = Some(rev);
     envelope.set("macros", &list)?;
-    Ok(Outcome {
-        envelope,
-        code: exit::OK,
-    })
+    Ok(Outcome::envelope(envelope, exit::OK))
 }
 
 fn release(workspace: PathBuf, rev: String, name: String, out: PathBuf) -> Result<Outcome> {
@@ -916,11 +1285,7 @@ fn release(workspace: PathBuf, rev: String, name: String, out: PathBuf) -> Resul
     envelope.set("release_blockers", &blockers)?;
     envelope.set_completeness(rusteda_workspace::RawJson::new(&check_states(&manifest))?)?;
     if !blockers.is_empty() {
-        // A macro that is not proven is not released, whatever the caller wants.
-        return Ok(Outcome {
-            envelope,
-            code: exit::NEGATIVE_VERDICT,
-        });
+        return Ok(Outcome::envelope(envelope, exit::NEGATIVE_VERDICT));
     }
     if out.exists() {
         return Err(Error::input_rejected(format!(
@@ -937,8 +1302,6 @@ fn release(workspace: PathBuf, rev: String, name: String, out: PathBuf) -> Resul
     ] {
         let files = match revision.table_files(&table) {
             Ok(files) => files,
-            // A macro without timing views is not released (its model agreement has no
-            // verdict), so a missing table can only be the one of the views here.
             Err(Error::MissingTable { .. }) => continue,
             Err(other) => return Err(other),
         };
@@ -962,32 +1325,184 @@ fn release(workspace: PathBuf, rev: String, name: String, out: PathBuf) -> Resul
     envelope.set("bundle", &out.display().to_string())?;
     envelope.set("files", &written)?;
     envelope.set("disclaimer", &manifest.disclaimer)?;
-    Ok(Outcome {
-        envelope,
-        code: exit::OK,
-    })
+    Ok(Outcome::envelope(envelope, exit::OK))
+}
+
+fn render_envelope_text(envelope: &Envelope) -> String {
+    let raw = envelope.to_json(JsonStyle::Compact);
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return envelope.to_json(JsonStyle::Pretty);
+    };
+    let ok = val
+        .get("ok")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let command = val
+        .get("command")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(TOOL);
+    let mut out = String::new();
+    if let Some(err) = val.get("error").filter(|v| !v.is_null()) {
+        let code = err
+            .get("code")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("ERROR");
+        let msg = err
+            .get("message")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("command failed");
+        let _ = writeln!(out, "{command}: error [{code}]: {msg}");
+        if let Some(ws) = val.get("workspace").and_then(serde_json::Value::as_str) {
+            let _ = writeln!(out, "  workspace: {ws}");
+        }
+        return out;
+    }
+    let status = if ok { "ok" } else { "failed" };
+    let _ = writeln!(out, "{command}: {status}");
+    if let Some(ws) = val.get("workspace").and_then(serde_json::Value::as_str) {
+        let _ = writeln!(out, "  workspace: {ws}");
+    }
+    match (
+        val.get("base_rev").and_then(serde_json::Value::as_str),
+        val.get("new_rev").and_then(serde_json::Value::as_str),
+        val.get("rev").and_then(serde_json::Value::as_str),
+    ) {
+        (Some(base), Some(new), _) => {
+            let _ = writeln!(out, "  revision:  {base} -> {new}");
+        }
+        (None, Some(new), _) => {
+            let _ = writeln!(out, "  revision:  {new}");
+        }
+        (_, _, Some(rev)) => {
+            let _ = writeln!(out, "  revision:  {rev}");
+        }
+        _ => {}
+    }
+    if let Some(name) = val.get("macro").and_then(serde_json::Value::as_str) {
+        let _ = writeln!(out, "  macro:     {name}");
+    }
+    if let Some(backend) = val.get("backend").and_then(serde_json::Value::as_str) {
+        let device = val
+            .get("device")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("cpu");
+        let _ = writeln!(out, "  compute:   backend={backend} device={device}");
+    }
+    if let Some(metrics) = val.get("metrics").and_then(serde_json::Value::as_object)
+        && !metrics.is_empty()
+    {
+        let _ = writeln!(out, "  metrics:");
+        for (k, v) in metrics {
+            let _ = writeln!(out, "    {k}: {v}");
+        }
+    }
+    if let Some(comp) = val
+        .get("completeness")
+        .and_then(serde_json::Value::as_object)
+        && !comp.is_empty()
+    {
+        let _ = writeln!(out, "  checks:");
+        for (k, v) in comp {
+            let text = v
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| v.to_string());
+            let _ = writeln!(out, "    {k}: {text}");
+        }
+    }
+    if let Some(macros_obj) = val.get("macros").and_then(serde_json::Value::as_object) {
+        if macros_obj.is_empty() {
+            let _ = writeln!(out, "  macros:    (none)");
+        } else {
+            let _ = writeln!(out, "  macros:");
+            for (mname, entry) in macros_obj {
+                let blockers = entry
+                    .get("release_blockers")
+                    .and_then(serde_json::Value::as_array)
+                    .map(Vec::len)
+                    .unwrap_or(0);
+                let area = entry
+                    .get("metrics")
+                    .and_then(|m| m.get("area_um2"))
+                    .and_then(serde_json::Value::as_f64);
+                match area {
+                    Some(a) => {
+                        let _ = writeln!(out, "    {mname}: area={a:.1} um^2, blockers={blockers}");
+                    }
+                    None => {
+                        let _ = writeln!(out, "    {mname}: blockers={blockers}");
+                    }
+                }
+                if let Some(checks) = entry.get("checks").and_then(serde_json::Value::as_object) {
+                    for (ck, st) in checks {
+                        let st_str = st.as_str().unwrap_or("?");
+                        let _ = writeln!(out, "      {ck}: {st_str}");
+                    }
+                }
+            }
+        }
+    }
+    if let Some(blockers) = val
+        .get("release_blockers")
+        .and_then(serde_json::Value::as_array)
+        && !blockers.is_empty()
+    {
+        let _ = writeln!(out, "  release blockers:");
+        for b in blockers {
+            if let Some(s) = b.as_str() {
+                let _ = writeln!(out, "    - {s}");
+            }
+        }
+    }
+    if let Some(bundle) = val.get("bundle").and_then(serde_json::Value::as_str) {
+        let _ = writeln!(out, "  bundle:    {bundle}");
+    }
+    if let Some(files) = val.get("files").and_then(serde_json::Value::as_array)
+        && !files.is_empty()
+    {
+        let _ = writeln!(out, "  files:     {} written", files.len());
+    }
+    if let Some(next) = val
+        .get("next_actions")
+        .and_then(serde_json::Value::as_array)
+        && !next.is_empty()
+    {
+        let _ = writeln!(out, "  next:");
+        for n in next {
+            if let Some(s) = n.as_str() {
+                let _ = writeln!(out, "    {s}");
+            }
+        }
+    }
+    out
 }
 
 fn run(cli: Cli) -> (String, Result<Outcome>) {
+    let device: DeviceChoice = cli.device.into();
+    let global_threads = cli.threads;
+    let verbose = cli.verbose;
+    let quiet = cli.quiet;
+    let workspace = cli.workspace;
+
     match cli.command {
-        Command::Init { workspace } => ("rustsram init".into(), init(workspace)),
+        Command::Init {} => (
+            "rustsram init".into(),
+            require_workspace(workspace).and_then(init),
+        ),
         Command::Compile {
-            workspace,
             base_rev,
             spec,
             tech,
             pdk_root,
         } => (
             "rustsram compile".into(),
-            compile(workspace, base_rev, spec, tech, pdk_root),
+            require_workspace(workspace).and_then(|ws| compile(ws, base_rev, spec, tech, pdk_root)),
         ),
         Command::Verify {
-            workspace,
             base_rev,
             name,
             pdk_root,
             backend,
-            threads,
             cycles,
             circuit_cycles,
             every_word,
@@ -1000,8 +1515,11 @@ fn run(cli: Cli) -> (String, Result<Outcome>) {
             scratch,
             keep_scratch,
         } => {
+            let threads = global_threads.unwrap_or(4);
+            log_compute_plan("verify", backend, device, threads, "", verbose, quiet);
             let options = flow::VerifyOptions {
                 backend,
+                device,
                 critical_path: match (whole_macro, critical_path) {
                     (true, _) => Some(false),
                     (_, true) => Some(true),
@@ -1018,19 +1536,12 @@ fn run(cli: Cli) -> (String, Result<Outcome>) {
             };
             (
                 "rustsram verify".into(),
-                verify(
-                    workspace,
-                    base_rev,
-                    name,
-                    pdk_root,
-                    options,
-                    scratch,
-                    keep_scratch,
-                ),
+                require_workspace(workspace).and_then(|ws| {
+                    verify(ws, base_rev, name, pdk_root, options, scratch, keep_scratch)
+                }),
             )
         }
         Command::Characterize {
-            workspace,
             base_rev,
             name,
             pdk_root,
@@ -1038,7 +1549,6 @@ fn run(cli: Cli) -> (String, Result<Outcome>) {
             size_periphery,
             access_time_ps,
             output_slew_ps,
-            threads,
             period_ps,
             simulation_timeout_s,
             whole_macro,
@@ -1048,13 +1558,30 @@ fn run(cli: Cli) -> (String, Result<Outcome>) {
             scratch,
             keep_scratch,
         } => {
+            let (corner_threads, total_threads) = match global_threads {
+                None => (3, 0),
+                Some(0) => (0, 0),
+                Some(n) => (n, n),
+            };
+            let scan_parallel = scan_parallel.max(1);
+            log_compute_plan(
+                "characterize",
+                backend,
+                device,
+                total_threads,
+                &format!(" corner_workers={corner_threads} scan_parallel={scan_parallel}"),
+                verbose,
+                quiet,
+            );
             let options = flow::CharacterizeOptions {
                 backend,
-                threads,
+                device,
+                threads: corner_threads,
+                total_threads,
                 period_ps,
                 simulation_timeout_s,
                 period_scan: !no_period_scan,
-                scan_parallel: scan_parallel.max(1),
+                scan_parallel,
                 critical_path: match (whole_macro, critical_path) {
                     (true, _) => Some(false),
                     (_, true) => Some(true),
@@ -1063,33 +1590,63 @@ fn run(cli: Cli) -> (String, Result<Outcome>) {
             };
             (
                 "rustsram characterize".into(),
-                size_periphery
-                    .then(|| Targets::new(access_time_ps, output_slew_ps))
-                    .transpose()
-                    .map_err(Error::usage)
-                    .and_then(|targets| {
-                        characterize(
-                            workspace,
-                            base_rev,
-                            name,
-                            pdk_root,
-                            options,
-                            targets,
-                            scratch,
-                            keep_scratch,
-                        )
-                    }),
+                require_workspace(workspace).and_then(|ws| {
+                    size_periphery
+                        .then(|| Targets::new(access_time_ps, output_slew_ps))
+                        .transpose()
+                        .map_err(Error::usage)
+                        .and_then(|targets| {
+                            characterize(
+                                ws,
+                                base_rev,
+                                name,
+                                pdk_root,
+                                options,
+                                targets,
+                                scratch,
+                                keep_scratch,
+                            )
+                        })
+                }),
             )
         }
-        Command::Status { workspace, rev } => ("rustsram status".into(), status(workspace, rev)),
-        Command::Release {
-            workspace,
-            rev,
+        Command::Status { rev } => (
+            "rustsram status".into(),
+            require_workspace(workspace).and_then(|ws| status(ws, rev)),
+        ),
+        Command::Release { rev, name, out } => (
+            "rustsram release".into(),
+            require_workspace(workspace).and_then(|ws| release(ws, rev, name, out)),
+        ),
+        Command::Schema {} => ("rustsram schema".into(), schema_cmd()),
+        Command::InitSpec {
+            pdk,
+            product,
+            words,
+            bits,
+            ports,
             name,
+            column_mux,
+            write_mask,
+            chip_enable,
+            registered_read,
             out,
         } => (
-            "rustsram release".into(),
-            release(workspace, rev, name, out),
+            "rustsram init-spec".into(),
+            init_spec_cmd(
+                pdk,
+                product,
+                words,
+                bits,
+                ports,
+                name,
+                column_mux,
+                write_mask,
+                chip_enable,
+                registered_read,
+                out,
+                quiet,
+            ),
         ),
     }
 }
@@ -1105,36 +1662,142 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Err(e) => {
-            let envelope = Envelope::failure(
-                TOOL,
+            let scanned = prescan_args(std::env::args_os());
+            let cmd = scanned
+                .command
+                .as_deref()
+                .map(|c| format!("{TOOL} {c}"))
+                .unwrap_or_else(|| TOOL.to_string());
+            let mut envelope = Envelope::failure(
+                cmd,
                 ErrorInfo::new(ErrorCode::Usage, e.to_string().trim_end().to_string()),
             );
-            println!("{}", envelope.to_json(JsonStyle::Pretty));
+            envelope.workspace = scanned.workspace;
+            let format = scanned.format.unwrap_or(match scanned.command.as_deref() {
+                Some("schema" | "init-spec") => OutputFormat::Text,
+                _ => OutputFormat::Json,
+            });
+            match format {
+                OutputFormat::Json => println!("{}", envelope.to_json(JsonStyle::Pretty)),
+                OutputFormat::Text => eprint!("{}", render_envelope_text(&envelope)),
+            }
             return ExitCode::from(exit::REJECTED as u8);
         }
     };
+
+    let format = cli
+        .format
+        .unwrap_or_else(|| default_format_for_command(&cli.command));
+    let workspace_str = cli.workspace.as_ref().map(|p| p.display().to_string());
+    let device: DeviceChoice = cli.device.into();
     let backend = match &cli.command {
         Command::Verify { backend, .. } | Command::Characterize { backend, .. } => Some(*backend),
         _ => None,
     };
+
     let (command, result) = run(cli);
-    let (mut envelope, code) = match result {
-        Ok(outcome) => (outcome.envelope, outcome.code),
+    let (mut envelope, raw_text, code) = match result {
+        Ok(outcome) => (outcome.envelope, outcome.raw_text, outcome.code),
         Err(error) => {
             let code = error.exit_code();
-            (Envelope::failure(command, &error), code)
+            let mut env = Envelope::failure(command, &error);
+            if env.workspace.is_none() {
+                env.workspace = workspace_str;
+            }
+            (env, None, code)
         }
     };
     if let Some(backend) = backend {
-        envelope
-            .set("backend", &backend)
-            .expect("a backend serialises");
+        let _ = envelope.set("backend", &backend);
+        let _ = envelope.set("device", &device.name());
         if let Some(calls) = backend.legacy_tool_calls() {
-            envelope
-                .set("legacy_tool_calls", &calls)
-                .expect("a count serialises");
+            let _ = envelope.set("legacy_tool_calls", &calls);
         }
     }
-    println!("{}", envelope.to_json(JsonStyle::Pretty));
+
+    match format {
+        OutputFormat::Json => println!("{}", envelope.to_json(JsonStyle::Pretty)),
+        OutputFormat::Text => {
+            if envelope.error.is_some() {
+                eprint!("{}", render_envelope_text(&envelope));
+            } else if let Some(text) = raw_text {
+                print!("{text}");
+            } else {
+                print!("{}", render_envelope_text(&envelope));
+            }
+        }
+    }
     ExitCode::from(code.clamp(0, 255) as u8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn global_workspace_works_before_and_after_subcommand() {
+        let before = Cli::try_parse_from([
+            "rustsram",
+            "-w",
+            "ws_dir",
+            "--device",
+            "auto",
+            "--threads",
+            "6",
+            "compile",
+            "--base-rev",
+            "r0",
+            "--spec",
+            "spec.toml",
+        ])
+        .unwrap();
+        assert_eq!(before.workspace, Some(PathBuf::from("ws_dir")));
+        assert_eq!(before.device, DeviceArg::Auto);
+        assert_eq!(before.threads, Some(6));
+
+        let after = Cli::try_parse_from([
+            "rustsram",
+            "compile",
+            "-w",
+            "ws_dir",
+            "--base-rev",
+            "r0",
+            "--spec",
+            "spec.toml",
+            "--device",
+            "metal",
+            "--format",
+            "text",
+        ])
+        .unwrap();
+        assert_eq!(after.workspace, Some(PathBuf::from("ws_dir")));
+        assert_eq!(after.device, DeviceArg::Metal);
+        assert_eq!(after.format, Some(OutputFormat::Text));
+    }
+
+    #[test]
+    fn prescan_recovers_workspace_and_subcommand_on_parse_errors() {
+        let scanned = prescan_args(
+            ["rustsram", "-w", "my_ws", "compile", "--spec", "s.toml"]
+                .into_iter()
+                .map(OsString::from),
+        );
+        assert_eq!(scanned.workspace.as_deref(), Some("my_ws"));
+        assert_eq!(scanned.command.as_deref(), Some("compile"));
+
+        let scanned_eq = prescan_args(
+            [
+                "rustsram",
+                "verify",
+                "--workspace=ws2",
+                "--format=text",
+                "--bogus",
+            ]
+            .into_iter()
+            .map(OsString::from),
+        );
+        assert_eq!(scanned_eq.workspace.as_deref(), Some("ws2"));
+        assert_eq!(scanned_eq.command.as_deref(), Some("verify"));
+        assert_eq!(scanned_eq.format, Some(OutputFormat::Text));
+    }
 }

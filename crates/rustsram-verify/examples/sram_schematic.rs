@@ -160,7 +160,7 @@ fn main() {
                 // Keep a few internal nodes for inspection.
                 let deck = deck.replacen(".save", &format!(".save {}", probes.join(" ")), 1);
                 fs::write(dir.join("tb.spice"), deck).unwrap();
-                let limits = Limits { timeout_s: 6 * 3600, memory_mib: 8 * 1024 };
+                let limits = Limits { timeout_s: 6 * 3600, memory_mib: 8 * 1024, ..Limits::DECK };
                 match tools::run(&tech.simulation.tool, &["-b".into(), "tb.spice".into()], &dir, &dir.join("tb.log"), limits) {
                     Ok(run) => {
                         let waves = Waveforms::read(&dir.join("tb.raw")).unwrap();
