@@ -18,13 +18,15 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rustsram_gen::netlist::{Design, PortDir, PortKind};
-use rustsram_spec::{CheckRecord, CheckStatus, FileRecord, MemorySpec, Product};
+use rustsram_spec::{CheckRecord, CheckStatus, FileRecord, MemorySpec, Ports, Product};
 use rustsram_tech::{Corner, Tech, sha256_file};
 use rustsram_views::verilog;
 
 use crate::extract::{self, PostLayout};
+use crate::native::RCX;
 use crate::raw::Waveforms;
 use crate::reduce::{self, Reduction};
+use crate::simulator;
 use crate::tools::{self, Limits, ToolError};
 
 /// Stimulus and expected response, one entry per clock cycle.
@@ -183,6 +185,106 @@ pub fn vectors(
     )?;
     let text = fs::read_to_string(&run.log).map_err(io)?;
     parse_vectors(&text, design).map_err(|e| other("vvp", e))
+}
+
+/// Deterministic cycle stimulus and a storage scoreboard for a single read/write port.
+/// The clock is applied by the common SPICE deck writer.
+pub fn native_vectors(
+    spec: &MemorySpec,
+    design: &Design,
+    cycles: u32,
+    seed: u32,
+    focus: Option<&[u32]>,
+) -> Result<Vectors, String> {
+    if spec.product != Product::Sram || spec.ports != Ports::Rw1 {
+        return Err("native circuit stimulus requires a single read/write SRAM port".into());
+    }
+    let signals = |dir| {
+        design
+            .ports
+            .iter()
+            .filter(|p| p.dir == dir && p.kind == PortKind::Signal)
+            .map(|p| p.name.clone())
+            .collect::<Vec<_>>()
+    };
+    let inputs = signals(PortDir::Input);
+    let outputs = signals(PortDir::Output);
+    let width = spec.width as usize;
+    let org = spec.organisation();
+    let granule = spec.write_mask.granule(spec.width) as usize;
+    let mut random = u64::from(seed).max(1);
+    let mut next = || {
+        random ^= random << 13;
+        random ^= random >> 7;
+        random ^= random << 17;
+        random
+    };
+    let words: Vec<u32> = focus.map_or_else(|| (0..spec.words).collect(), <[u32]>::to_vec);
+    let total = words.len() as u64 * 2 + u64::from(cycles);
+    let samples = total.saturating_mul((inputs.len() + outputs.len()) as u64);
+    if words.is_empty() || words.iter().any(|&word| word >= spec.words) || samples > 16_000_000 {
+        return Err("native stimulus is empty, out of range, or exceeds its sample limit".into());
+    }
+    let mut state = vec![vec![None; width]; words.len()];
+    let mut q = vec![None; width];
+    let mut stimulus = Vec::with_capacity(total as usize);
+    fn indexed(pin: &str) -> Option<(&str, usize)> {
+        let (bus, bit) = pin.strip_suffix(']')?.split_once('[')?;
+        Some((bus, bit.parse().ok()?))
+    }
+    for cycle in 0..total as usize {
+        let init = cycle < words.len();
+        let directed = cycle < 2 * words.len();
+        let index = if directed {
+            cycle % words.len()
+        } else {
+            next() as usize % words.len()
+        };
+        let addr = words[index];
+        let enable = directed || !spec.chip_enable || next() & 3 != 0;
+        let write = init || (!directed && next() & 1 != 0);
+        let data = (0..width).map(|_| next() & 1 != 0).collect::<Vec<_>>();
+        let mask = (0..org.mask_bits)
+            .map(|_| init || next() & 1 != 0)
+            .collect::<Vec<_>>();
+        if enable && write {
+            for (bit, &value) in data.iter().enumerate() {
+                if mask.is_empty() || mask[bit / granule] {
+                    state[index][bit] = Some(value);
+                }
+            }
+        } else if enable {
+            q.clone_from(&state[index]);
+        }
+        let applied = inputs
+            .iter()
+            .map(|pin| {
+                match indexed(pin) {
+                    Some(("ADDR", bit)) if bit < 32 => Some(addr & (1 << bit) != 0),
+                    Some(("DIN", bit)) => data.get(bit).copied(),
+                    Some(("MASK", bit)) => mask.get(bit).copied(),
+                    None if pin == "CE" => Some(enable),
+                    None if pin == "WE" => Some(write),
+                    _ => None,
+                }
+                .ok_or_else(|| format!("unknown native stimulus input {pin}"))
+            })
+            .collect::<Result<_, _>>()?;
+        let expected = outputs
+            .iter()
+            .map(|pin| match indexed(pin) {
+                Some(("DOUT", bit)) if bit < width => Ok(q[bit]),
+                _ => Err(format!("unknown native stimulus output {pin}")),
+            })
+            .collect::<Result<_, _>>()?;
+        stimulus.push((applied, expected));
+    }
+    Ok(Vectors {
+        inputs,
+        outputs,
+        cycles: stimulus,
+        held_clocks: Vec::new(),
+    })
 }
 
 /// The vectors of a stimulus that is given cycle by cycle (see
@@ -490,6 +592,16 @@ fn top_node<'a>(post: &'a PostLayout, tech: &Tech, port: &str) -> Option<&'a str
     }
 }
 
+/// The testbench voltage carrying a layout label. Subcircuit ports have the voltage
+/// name of the node connected to them by the DUT instance.
+pub fn probe_voltage(post: &PostLayout, tech: &Tech, label: &str) -> Option<String> {
+    let node = post.internal(label)?;
+    if let Some((port, _)) = post.pins.iter().find(|(_, internal)| internal == node) {
+        return top_node(post, tech, port).map(|name| format!("v({name})"));
+    }
+    Some(format!("v(xdut.{node})"))
+}
+
 /// Set-up and hold time of every input that has them, by port name, in seconds.
 pub type Windows = BTreeMap<String, (f64, f64)>;
 
@@ -574,12 +686,15 @@ pub fn deck(
     .unwrap();
     s.push_str(&tech.models.deck_lines(pdk_root, &point.section));
     writeln!(s, ".include {dut}").unwrap();
-    writeln!(
-        s,
-        ".option temp={} tnom=27 klu reltol={:e} abstol={:e} vntol={:e} chgtol={:e} method={} maxord=2 noacct",
-        point.corner.temp_c, sim.reltol, sim.abstol, sim.vntol, sim.chgtol, sim.method
-    )
-    .unwrap();
+    if simulator::portable_deck(tech) {
+        writeln!(s, ".temp {}", point.corner.temp_c).unwrap();
+    } else {
+        writeln!(
+            s,
+            ".option temp={} tnom=27 klu reltol={:e} abstol={:e} vntol={:e} chgtol={:e} method={} maxord=2 noacct",
+            point.corner.temp_c, sim.reltol, sim.abstol, sim.vntol, sim.chgtol, sim.method
+        ).unwrap();
+    }
     writeln!(s, "vvdd vdd 0 {vdd}\nvvss vss 0 0").unwrap();
     let node = |port: &str| {
         top_node(post, tech, port)
@@ -657,10 +772,9 @@ pub fn deck(
         saved.push(format!("v({c})"));
     }
     for net in observe {
-        let node = post
-            .internal(net)
+        let voltage = probe_voltage(post, tech, net)
             .ok_or_else(|| format!("net {net} is not a node of the extracted netlist"))?;
-        saved.push(format!("v(xdut.{node})"));
+        saved.push(voltage);
     }
     saved.push("i(vvdd)".into());
     // No operating point: every node starts at zero with the supply on, and the first
@@ -674,14 +788,23 @@ pub fn deck(
         s.push_str(name);
     }
     s.push('\n');
+    let analysis = format!(
+        "tran {}p {} 0 {}p uic",
+        sim.step_ps,
+        ns(timeline.end(n)),
+        sim.max_step_ps,
+    );
+    if simulator::portable_deck(tech) {
+        if point.seed.is_some() {
+            return Err("the shared SPICE deck does not carry a mismatch seed".into());
+        }
+        writeln!(s, ".{analysis}\n.end").unwrap();
+        return Ok(s);
+    }
     writeln!(s, ".control").unwrap();
+    let osdi_dir = simulator::osdi_dir(tech, pdk_root);
     for osdi in &tech.models.osdi {
-        writeln!(
-            s,
-            "pre_osdi {}",
-            pdk_root.join(&tech.models.osdi_dir).join(osdi).display()
-        )
-        .unwrap();
+        writeln!(s, "pre_osdi {}", osdi_dir.join(osdi).display()).unwrap();
     }
     // One thread per run: the runs of a check are spread over processes instead.
     writeln!(s, "set num_threads=1\nset filetype=binary").unwrap();
@@ -689,15 +812,7 @@ pub fn deck(
         // The mismatch draws are made when the circuit is read; read it again after seeding.
         writeln!(s, "setseed {seed}\nreset").unwrap();
     }
-    writeln!(
-        s,
-        "tran {}p {} 0 {}p uic",
-        sim.step_ps,
-        ns(timeline.end(n)),
-        sim.max_step_ps
-    )
-    .unwrap();
-    writeln!(s, "write tb.raw\nquit\n.endc\n.end").unwrap();
+    writeln!(s, "{analysis}\nwrite tb.raw\nquit\n.endc\n.end").unwrap();
     Ok(s)
 }
 
@@ -809,12 +924,11 @@ pub fn judge(
         }
     }
     for net in observe {
-        let node = post
-            .internal(net)
+        let voltage = probe_voltage(post, tech, net)
             .ok_or_else(|| format!("net {net} is not a node of the extracted netlist"))?;
         let var = waves
-            .index(&format!("v(xdut.{node})"))
-            .ok_or_else(|| format!("v(xdut.{node}) is not in the waveforms"))?;
+            .index(&voltage)
+            .ok_or_else(|| format!("{voltage} is not in the waveforms"))?;
         // From the second cycle on: the first ones start from the imposed state.
         for k in 1..n {
             let (from, to) = (
@@ -877,11 +991,9 @@ pub fn run_point(
     )
     .map_err(|e| other(tool, e))?;
     fs::write(dir.join("tb.spice"), text).map_err(io)?;
-    let _ = fs::remove_file(dir.join("tb.raw"));
     let log = dir.join("tb.log");
-    let run = tools::run(tool, &["-b".into(), "tb.spice".into()], dir, &log, limits)?;
-    let waves = Waveforms::read(&dir.join("tb.raw"))
-        .map_err(|e| other(tool, format!("{e}; see {}", log.display())))?;
+    let (waves, run) =
+        simulator::transient(tech, pdk_root, dir, "tb.spice", "tb.raw", &log, limits)?;
     let mut outcome = judge(
         &waves,
         post,
@@ -1016,6 +1128,14 @@ pub fn prepare(
     probe: Option<Probe<'_>>,
     dir: &Path,
 ) -> Result<Prepared, String> {
+    let native = tech.extract.tool == RCX;
+    let read = |file: &Path| {
+        if native {
+            PostLayout::read_hierarchical(file, name, ports)
+        } else {
+            PostLayout::read(file, name, ports)
+        }
+    };
     let extraction = extract::extract(tech, pdk_root, gds, name, &dir.join("extract"))
         .map_err(|e| e.to_string())?;
     if let Some(missing) = ports.iter().find(|p| !extraction.ports.contains(p)) {
@@ -1023,18 +1143,24 @@ pub fn prepare(
     }
     let observe: &[String] = probe.map_or(&[], |p| p.observe);
     let post = match probe {
-        None => PostLayout::read(&extraction.netlist, name, ports).map_err(|e| e.to_string())?,
+        None => read(&extraction.netlist).map_err(|e| e.to_string())?,
         Some(probe) => {
             // The labelled copy: same ports, same devices, same capacitance, or no
             // verdict. The netlist of the layout itself is only counted.
-            let plain = extract::count(&extraction.netlist).map_err(|e| e.to_string())?;
+            let plain = if native {
+                read(&extraction.netlist).map(|post| post.counts())
+            } else {
+                extract::count(&extraction.netlist)
+            }
+            .map_err(|e| e.to_string())?;
             let labelled = extract::extract(tech, pdk_root, probe.gds, name, &dir.join("probe"))
                 .map_err(|e| format!("labelled layout: {e}"))?;
-            if labelled.ports != extraction.ports {
+            if (!native && labelled.ports != extraction.ports)
+                || ports.iter().any(|p| !labelled.ports.contains(p))
+            {
                 return Err("the labelled layout has other ports than the layout".into());
             }
-            let labelled = PostLayout::read(&labelled.netlist, name, ports)
-                .map_err(|e| format!("labelled layout: {e}"))?;
+            let labelled = read(&labelled.netlist).map_err(|e| format!("labelled layout: {e}"))?;
             if !plain.same_as(&labelled.counts()) {
                 return Err(format!(
                     "the labelled layout extracts to {}; the layout to {plain}",
@@ -1072,13 +1198,14 @@ pub fn prepare(
                     &dir.join("loads").join(&corner.name),
                 )
                 .map_err(|e| at(e.to_string()))?;
-                let (reduced, removed) = reduce::reduce(
+                let (reduced, removed) = reduce::reduce_with_observed(
                     &post,
                     &tech.stdcells.power,
                     &tech.stdcells.ground,
                     &tech.extract.pull_up_model,
                     reduction,
                     &loads,
+                    observe,
                 )
                 .map_err(at)?;
                 if let Some(missing) = observe.iter().find(|n| reduced.internal(n).is_none()) {
@@ -1091,13 +1218,14 @@ pub fn prepare(
                 netlists.insert(corner.name.clone(), (reduced, dut));
                 summary.get_or_insert(removed);
                 if let Some(second) = probe.and_then(|p| p.fewer) {
-                    let (reduced, _) = reduce::reduce(
+                    let (reduced, _) = reduce::reduce_with_observed(
                         &post,
                         &tech.stdcells.power,
                         &tech.stdcells.ground,
                         &tech.extract.pull_up_model,
                         second,
                         &loads,
+                        observe,
                     )
                     .map_err(at)?;
                     let dut = dir.join(format!("dut_{}_fewer.spice", corner.name));
@@ -1167,6 +1295,12 @@ pub fn check(
 ) -> CheckRecord {
     let mut record = CheckRecord::unverified("not run");
     let sim = &tech.simulation;
+    let native = simulator::is_native(tech);
+    let source = if native {
+        "the Rust storage model"
+    } else {
+        "the Verilog model"
+    };
     let mut all = points(tech, options.mismatch_samples);
     // One more nominal run per corner whose view states constraints.
     let window_label = |corner: &str| format!("{corner}_window");
@@ -1218,9 +1352,9 @@ pub fn check(
     record.scope.insert(
         "stimulus".into(),
         match &focus {
-            None => format!("one write to every word{read_back}, then {} random cycles, seed 1; the vectors of the Verilog model", options.cycles),
+            None => format!("one write to every word{read_back}, then {} random cycles, seed 1; the vectors of {source}", options.cycles),
             Some(words) => format!(
-                "{} of {} words addressed ({}: every address bit at both values): one write to each{read_back}, then {} random cycles among them, seed 1; the vectors of the Verilog model",
+                "{} of {} words addressed ({}: every address bit at both values): one write to each{read_back}, then {} random cycles among them, seed 1; the vectors of {source}",
                 words.len(),
                 spec.words,
                 words.iter().map(u32::to_string).collect::<Vec<_>>().join(", "),
@@ -1265,7 +1399,7 @@ pub fn check(
         "wire resistance, supply drop, crosstalk from outside the macro, clock skew between ports"
             .into(),
     );
-    let simulator = match tools::version(&sim.tool, &["-v"]) {
+    let simulator = match simulator::version(tech) {
         Ok(v) => v.trim_matches(['*', ' ']).to_string(),
         Err(e) => {
             record.summary = e.to_string();
@@ -1294,14 +1428,20 @@ pub fn check(
             return record;
         }
     };
-    let vectors = match vectors(
-        spec,
-        design,
-        &dir.join("vectors"),
-        options.cycles,
-        1,
-        focus.as_deref(),
-    ) {
+    let stimulus = if native {
+        native_vectors(spec, design, options.cycles, 1, focus.as_deref())
+    } else {
+        vectors(
+            spec,
+            design,
+            &dir.join("vectors"),
+            options.cycles,
+            1,
+            focus.as_deref(),
+        )
+        .map_err(|e| e.to_string())
+    };
+    let vectors = match stimulus {
         Ok(v) => v,
         Err(e) => {
             fail(&mut record, e.to_string());

@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 use rustsram_tech::Tech;
 
+use crate::native::{self, LIMITS, RCX};
 use crate::tools::{self, Limits, ToolError};
 
 /// Largest flat netlist that is read (bytes). A netlist is read line by line and kept
@@ -54,6 +55,9 @@ pub fn extract(
     top: &str,
     dir: &Path,
 ) -> Result<Extraction, ToolError> {
+    if tech.extract.tool == RCX {
+        return extract_native(tech, gds, top, dir, 1, true);
+    }
     fs::create_dir_all(dir.join("ext")).map_err(io)?;
     let dir = dir.canonicalize().map_err(io)?;
     let gds = gds.canonicalize().map_err(io)?;
@@ -139,6 +143,234 @@ pub fn extract(
         wall_s: run.wall_s,
         log,
     })
+}
+
+#[derive(serde::Deserialize)]
+struct RcxReport {
+    schema: String,
+    status: String,
+    cell: String,
+}
+
+/// Extracts hierarchical SPICE from artwork. LVS uses the device topology without
+/// parasitic elements. Simulation keeps the capacitance of the same layout.
+pub(crate) fn extract_native(
+    tech: &Tech,
+    gds: &Path,
+    top: &str,
+    dir: &Path,
+    threads: u32,
+    capacitance: bool,
+) -> Result<Extraction, ToolError> {
+    let error = |message| native::tool_error(RCX, message);
+    fs::create_dir_all(dir).map_err(io)?;
+    let dir = dir.canonicalize().map_err(io)?;
+    let gds = gds.canonicalize().map_err(io)?;
+    native::check_size(&gds, LIMITS.input_bytes).map_err(error)?;
+    let netlist = dir.join("layout.spice");
+    let log = dir.join("extract.log");
+    let report = dir.join("extract.json");
+    let pdk = native::pdk(tech).map_err(error)?;
+    let args = [
+        "extract-gds".into(),
+        native::path(&gds),
+        "--pdk".into(),
+        pdk.into(),
+        "--cell".into(),
+        top.into(),
+        "--threads".into(),
+        threads.to_string(),
+        "--hierarchical".into(),
+        "--port-labels".into(),
+        "top".into(),
+        "--mode".into(),
+        if capacitance { "cc" } else { "devices" }.into(),
+        "--out-spice".into(),
+        native::path(&netlist),
+        "--json".into(),
+    ];
+    let run = tools::run_with_stdout(RCX, &args, &dir, &report, &log, Limits::DECK)?;
+    let report: RcxReport = native::read_report(&report).map_err(error)?;
+    if report.schema != "rustrcx.extract.v1" || report.status != "ok" || report.cell != top {
+        return Err(error(format!("invalid extraction report for {top}")));
+    }
+    let ports = if capacitance {
+        hierarchical_ports(&netlist, top).map_err(|e| error(e.to_string()))?
+    } else {
+        Vec::new()
+    };
+    Ok(Extraction {
+        netlist,
+        ports,
+        wall_s: run.wall_s,
+        log,
+    })
+}
+
+fn hierarchical_ports(path: &Path, top: &str) -> Result<Vec<String>, NetlistError> {
+    use std::io::BufRead as _;
+    native::check_size(path, LIMITS.input_bytes).map_err(NetlistError)?;
+    let fail = |e| NetlistError(format!("{}: {e}", path.display()));
+    let file = fs::File::open(path).map_err(fail)?;
+    for line in std::io::BufReader::new(file).lines() {
+        let line = line.map_err(fail)?;
+        let mut words = line.split_whitespace();
+        if words
+            .next()
+            .is_some_and(|s| s.eq_ignore_ascii_case(".subckt"))
+            && words.next().is_some_and(|s| s.eq_ignore_ascii_case(top))
+        {
+            return Ok(words.map(String::from).collect());
+        }
+    }
+    Err(NetlistError(format!(
+        "no .subckt {top} in {}",
+        path.display()
+    )))
+}
+
+/// A template from the SPICE emitted by RustRCX.
+struct Template<'a> {
+    ports: Vec<&'a str>,
+    cards: Vec<&'a str>,
+}
+
+fn templates(text: &str) -> Result<BTreeMap<&str, Template<'_>>, NetlistError> {
+    let mut out = BTreeMap::new();
+    let mut current: Option<(&str, Template<'_>)> = None;
+    for line in text.lines().map(str::trim) {
+        let mut words = line.split_whitespace();
+        match words.next() {
+            None => (),
+            Some(word) if word.starts_with('*') => (),
+            Some(".subckt") if current.is_none() => {
+                let name = words
+                    .next()
+                    .ok_or_else(|| NetlistError("missing .subckt name".into()))?;
+                let ports = words.collect();
+                current = Some((
+                    name,
+                    Template {
+                        ports,
+                        cards: Vec::new(),
+                    },
+                ));
+            }
+            Some(".ends") => {
+                let (name, template) = current
+                    .take()
+                    .ok_or_else(|| NetlistError("orphan .ends".into()))?;
+                if out.insert(name, template).is_some() {
+                    return Err(NetlistError(format!("duplicate .subckt {name}")));
+                }
+            }
+            Some(".end") if current.is_none() => (),
+            Some(_) => match current.as_mut() {
+                Some((_, template)) if !line.starts_with(['.', '+']) => template.cards.push(line),
+                _ => return Err(NetlistError(format!("unsupported RustRCX card: {line}"))),
+            },
+        }
+    }
+    if current.is_some() {
+        return Err(NetlistError("unterminated RustRCX subcircuit".into()));
+    }
+    Ok(out)
+}
+
+struct Flatten<'a> {
+    templates: BTreeMap<&'a str, Template<'a>>,
+    lines: Vec<String>,
+    visited: usize,
+    bytes: usize,
+}
+
+impl Flatten<'_> {
+    fn expand(
+        &mut self,
+        name: &str,
+        pins: &BTreeMap<&str, String>,
+        instance: usize,
+        depth: usize,
+    ) -> Result<(), NetlistError> {
+        if depth > LIMITS.hierarchy_depth {
+            return Err(NetlistError("RustRCX hierarchy depth limit reached".into()));
+        }
+        let template = self
+            .templates
+            .get(name)
+            .ok_or_else(|| NetlistError(format!("no extracted .subckt {name}")))?;
+        let node = |n: &str| {
+            if n == "0" || instance == 0 {
+                n.to_string()
+            } else {
+                pins.get(n)
+                    .cloned()
+                    .unwrap_or_else(|| format!("@{instance}/{n}"))
+            }
+        };
+        // Cards are borrowed from the input text so recursive calls can update the output.
+        for i in 0..template.cards.len() {
+            let card = self.templates[name].cards[i];
+            self.visited += 1;
+            if self.visited > LIMITS.spice_cards {
+                return Err(NetlistError("RustRCX expanded card limit reached".into()));
+            }
+            let tokens: Vec<&str> = card.split_whitespace().collect();
+            let kind = tokens[0].as_bytes()[0].to_ascii_uppercase();
+            let model_at = tokens
+                .iter()
+                .position(|t| t.contains('='))
+                .unwrap_or(tokens.len())
+                - 1;
+            let node_end = match kind {
+                b'C' | b'R' if tokens.len() == 4 => 3,
+                b'X' | b'M' if model_at >= 2 => model_at,
+                _ => return Err(NetlistError(format!("unsupported RustRCX element: {card}"))),
+            };
+            if kind == b'X'
+                && let Some(child) = self.templates.get(tokens[model_at])
+            {
+                if model_at - 1 != child.ports.len() {
+                    return Err(NetlistError(format!("wrong port count of {card}")));
+                }
+                let pins = child
+                    .ports
+                    .iter()
+                    .zip(&tokens[1..model_at])
+                    .map(|(&port, net)| (port, node(net)))
+                    .collect();
+                self.expand(tokens[model_at], &pins, self.visited, depth + 1)?;
+                continue;
+            }
+            let mut line = format!("{}{}", kind as char, self.visited);
+            for name in &tokens[1..node_end] {
+                write!(line, " {}", node(name)).unwrap();
+            }
+            let model = tokens[node_end];
+            write!(line, " {model}").unwrap();
+            for param in &tokens[node_end + 1..] {
+                // RustRCX uses common MOS finger and multiplier parameters. The SG13G2
+                // compact model wrappers call fingers ng, and SKY130 calls multiplier mult.
+                if matches!(model, "sg13_lv_nmos" | "sg13_lv_pmos")
+                    && let Some(nf) = param.strip_prefix("nf=")
+                {
+                    write!(line, " ng={nf}").unwrap();
+                } else if model.starts_with("sky130_fd_pr__")
+                    && let Some(m) = param.strip_prefix("m=")
+                {
+                    write!(line, " mult={m}").unwrap();
+                } else {
+                    write!(line, " {param}").unwrap();
+                }
+            }
+            self.bytes += line.len() + 1;
+            if self.bytes > LIMITS.spice_expanded_mib << 20 {
+                return Err(NetlistError("RustRCX expanded byte limit reached".into()));
+            }
+            self.lines.push(line);
+        }
+        Ok(())
+    }
 }
 
 /// A flat extracted netlist as one subcircuit.
@@ -271,6 +503,25 @@ pub fn count(path: &Path) -> Result<Counts, NetlistError> {
 }
 
 impl PostLayout {
+    /// Reads the hierarchical SPICE emitted by RustRCX and expands it for the critical
+    /// path and waveform code, which refer to the named nets of the placed macro.
+    pub fn read_hierarchical(
+        path: &Path,
+        name: &str,
+        ports: &[String],
+    ) -> Result<Self, NetlistError> {
+        native::check_size(path, LIMITS.input_bytes).map_err(NetlistError)?;
+        let text = fs::read_to_string(path)
+            .map_err(|e| NetlistError(format!("{}: {e}", path.display())))?;
+        let mut flat = Flatten {
+            templates: templates(&text)?,
+            lines: Vec::new(),
+            visited: 0,
+            bytes: 0,
+        };
+        flat.expand(name, &BTreeMap::new(), 0, 0)?;
+        Self::from_lines(flat.lines.into_iter().map(Ok), name, ports)
+    }
     /// What the netlist holds.
     pub fn counts(&self) -> Counts {
         Counts {
@@ -342,6 +593,9 @@ impl PostLayout {
         let mut names: BTreeMap<String, String> = BTreeMap::new();
         let mut used: BTreeMap<String, u32> = BTreeMap::new();
         let mut rename = |names: &mut BTreeMap<String, String>, node: &str| -> String {
+            if node == "0" {
+                return "0".into();
+            }
             if let Some(n) = names.get(node) {
                 return n.clone();
             }

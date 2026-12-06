@@ -561,10 +561,29 @@ impl CellLibrary {
 
     /// Static power of a cell in watts.
     pub fn cell_leakage_w(&self, cell: &str) -> Result<f64, LibertyError> {
-        self.cell(cell)?
-            .number("cell_leakage_power")
-            .map(|v| v * self.leakage)
-            .ok_or_else(|| LibertyError::Missing(format!("{cell}: no cell_leakage_power")))
+        let group = self.cell(cell)?;
+        if let Some(v) = group.number("cell_leakage_power") {
+            return Ok(v * self.leakage);
+        }
+        // Standard Liberty fallback when a library provides `leakage_power()` groups
+        // instead of a scalar `cell_leakage_power` attribute (e.g. GF180MCU).
+        if let Some(v) = group
+            .groups_of("leakage_power")
+            .find(|g| g.simple("when").is_none())
+            .and_then(|g| g.number("value"))
+        {
+            return Ok(v * self.leakage);
+        }
+        let values: Vec<f64> = group
+            .groups_of("leakage_power")
+            .filter_map(|g| g.number("value"))
+            .collect();
+        if !values.is_empty() {
+            return Ok((values.iter().sum::<f64>() / values.len() as f64) * self.leakage);
+        }
+        Err(LibertyError::Missing(format!(
+            "{cell}: no cell_leakage_power"
+        )))
     }
 
     /// Input capacitance of a pin in farads.
@@ -751,6 +770,42 @@ library (demo) {
         assert!(parse("library (x) { } trailing").is_err());
         assert!(parse("/* open").is_err());
         assert!(parse("library (x) { a : \"open").is_err());
+    }
+
+    #[test]
+    fn leakage_falls_back_to_leakage_power_groups() {
+        let lib = parse(
+            r#"
+library (gf) {
+  time_unit : "1ns";
+  capacitive_load_unit (1, pf);
+  leakage_power_unit : "1uW";
+  cell (with_default) {
+    leakage_power () {
+      when : "!A";
+      value : "0.001";
+    }
+    leakage_power () {
+      value : "0.002";
+    }
+  }
+  cell (states_only) {
+    leakage_power () {
+      when : "!A";
+      value : "0.001";
+    }
+    leakage_power () {
+      when : "A";
+      value : "0.003";
+    }
+  }
+}
+"#,
+        )
+        .unwrap();
+        let cells = CellLibrary::new(lib).unwrap();
+        assert!((cells.cell_leakage_w("with_default").unwrap() - 2e-9).abs() < 1e-18);
+        assert!((cells.cell_leakage_w("states_only").unwrap() - 2e-9).abs() < 1e-18);
     }
 
     #[test]

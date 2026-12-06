@@ -37,6 +37,7 @@ use std::path::Path;
 use rustsram_tech::{Corner, Tech};
 
 use crate::extract::PostLayout;
+use crate::simulator;
 use crate::tools::{self, Limits, ToolError};
 
 /// What to keep and what to tie.
@@ -215,12 +216,17 @@ pub fn measure_loads(
     )
     .unwrap();
     s.push_str(&tech.models.deck_lines(pdk_root, &corner.mos_section));
-    writeln!(
-        s,
-        ".option temp={} tnom=27 reltol=1e-4 abstol=1e-15 chgtol=1e-19 method=trap",
-        corner.temp_c
-    )
-    .unwrap();
+    let native = simulator::is_native(tech);
+    if native {
+        writeln!(s, ".temp {}", corner.temp_c).unwrap();
+    } else {
+        writeln!(
+            s,
+            ".option temp={} tnom=27 reltol=1e-4 abstol=1e-15 chgtol=1e-19 method=trap",
+            corner.temp_c
+        )
+        .unwrap();
+    }
     writeln!(s, "vhi hi 0 {vdd}").unwrap();
     let mut measures = Vec::new();
     // One channel terminal of a switched-off device, swung from its own rail to the
@@ -243,9 +249,7 @@ pub fn measure_loads(
             class.model, class.w, class.l
         )
         .unwrap();
-        measures.push(format!(
-            "meas tran q{key} integ i(vd{key}) from=50p to=550p"
-        ));
+        measures.push((key.to_string(), format!("i(vd{key})")));
     };
     let mut gate_measures = Vec::new();
     let mut models: Vec<&DeviceClass> = Vec::new();
@@ -270,7 +274,7 @@ pub fn measure_loads(
                 class.model, class.w, class.l
             )
             .unwrap();
-            gate_measures.push(format!("meas tran q{k} integ i(vg{k}) from=50p to=550p"));
+            gate_measures.push((k.clone(), format!("i(vg{k})")));
         }
         channel(&mut s, &format!("{i}_chan"), class, NO_JUNCTION);
         if !models.iter().any(|m| m.model == class.model) {
@@ -295,39 +299,55 @@ pub fn measure_loads(
         channel(&mut s, &format!("j{m}_none"), class, NO_JUNCTION);
     }
     measures.extend(gate_measures);
-    writeln!(s, ".control").unwrap();
-    for osdi in &tech.models.osdi {
-        writeln!(
-            s,
-            "pre_osdi {}",
-            pdk_root.join(&tech.models.osdi_dir).join(osdi).display()
-        )
-        .unwrap();
-    }
-    writeln!(s, "tran 1p 600p").unwrap();
-    for m in &measures {
-        writeln!(s, "{m}").unwrap();
-    }
-    writeln!(s, "quit\n.endc\n.end").unwrap();
-    fs::write(dir.join("loads.spice"), s).map_err(io)?;
     let log = dir.join("loads.log");
-    // A tiny deck, but `tool` may be the shim, whose queue for a free host counts in the
-    // limit: with every host busy, `sram1r1w_64x8_mux4`'s characterisation lost its slow
-    // corner at 600 s (2026-11-20), as the leakage decks had. The limit of a deck.
-    tools::run(
-        tool,
-        &["-b".into(), "loads.spice".into()],
-        dir,
-        &log,
-        Limits::DECK,
-    )?;
-    let text = fs::read_to_string(&log).map_err(io)?;
     let mut charge: BTreeMap<String, f64> = BTreeMap::new();
-    for line in text.lines() {
-        let mut parts = line.split_whitespace();
-        if let (Some(name), Some("="), Some(value)) = (parts.next(), parts.next(), parts.next()) {
-            if let (Some(key), Ok(q)) = (name.strip_prefix('q'), value.parse::<f64>()) {
-                charge.insert(key.to_string(), q.abs());
+    if native {
+        writeln!(s, ".tran 1p 600p\n.end").unwrap();
+        fs::write(dir.join("loads.spice"), s).map_err(io)?;
+        let (waves, _) = simulator::transient(
+            tech,
+            pdk_root,
+            dir,
+            "loads.spice",
+            "loads.raw",
+            &log,
+            Limits::DECK,
+        )?;
+        if waves.end() < 550e-12 {
+            return Err(bad("capacitance measurement ended early".into()));
+        }
+        for (key, current) in &measures {
+            let var = waves
+                .index(current)
+                .ok_or_else(|| bad(format!("missing current {current}")))?;
+            charge.insert(key.clone(), waves.integral(var, 50e-12, 550e-12).abs());
+        }
+    } else {
+        writeln!(s, ".control").unwrap();
+        for osdi in crate::simulator::stage_osdi(tech, pdk_root, dir)? {
+            writeln!(s, "pre_osdi {osdi}").unwrap();
+        }
+        writeln!(s, "tran 1p 600p").unwrap();
+        for (key, current) in &measures {
+            writeln!(s, "meas tran q{key} integ {current} from=50p to=550p").unwrap();
+        }
+        writeln!(s, "quit\n.endc\n.end").unwrap();
+        fs::write(dir.join("loads.spice"), s).map_err(io)?;
+        tools::run(
+            tool,
+            &["-n".into(), "-b".into(), "loads.spice".into()],
+            dir,
+            &log,
+            Limits::DECK,
+        )?;
+        let text = fs::read_to_string(&log).map_err(io)?;
+        for line in text.lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(name), Some("="), Some(value)) = (parts.next(), parts.next(), parts.next())
+            {
+                if let (Some(key), Ok(q)) = (name.strip_prefix('q'), value.parse::<f64>()) {
+                    charge.insert(key.to_string(), q.abs());
+                }
             }
         }
     }
@@ -406,6 +426,19 @@ pub fn reduce(
     pull_up_model: &str,
     reduction: &Reduction,
     loads: &Loads,
+) -> Result<(PostLayout, Summary), String> {
+    reduce_with_observed(post, power, ground, pull_up_model, reduction, loads, &[])
+}
+
+/// Also preserves the drivers of internal nets measured by the testbench.
+pub(crate) fn reduce_with_observed(
+    post: &PostLayout,
+    power: &str,
+    ground: &str,
+    pull_up_model: &str,
+    reduction: &Reduction,
+    loads: &Loads,
+    observe: &[String],
 ) -> Result<(PostLayout, Summary), String> {
     let vdd = post
         .node(power)
@@ -546,11 +579,12 @@ pub fn reduce(
     }
     let mut kept: BTreeSet<u32> = BTreeSet::new();
     let mut stack: Vec<u32> = Vec::new();
-    for pin in &reduction.keep_pins {
-        let node = post
-            .node(pin)
-            .ok_or_else(|| format!("kept pin {pin} is not a pin of the netlist"))?;
-        let node = index[node];
+    let pins = reduction.keep_pins.iter().map(|pin| (pin, post.node(pin)));
+    let probes = observe.iter().map(|net| (net, post.internal(net)));
+    for (name, node) in pins.chain(probes) {
+        let node = node
+            .and_then(|node| index.get(node).copied())
+            .ok_or_else(|| format!("kept pin or probe {name} has no node in the netlist"))?;
         if rail[node as usize].is_none() {
             stack.push(channel.find(node));
         }
@@ -806,6 +840,19 @@ C3 mid2 VSS 4f
         assert_eq!(r.internal("mid1"), Some("mid1"));
         assert_eq!(r.internal("wl.a"), Some("vss"));
         assert_eq!(r.internal("mid2"), None);
+
+        let (r, s) = reduce_with_observed(
+            &p,
+            "VDD",
+            "VSS",
+            "pmos",
+            &reduction,
+            &loads(&classes),
+            &["mid2".into()],
+        )
+        .unwrap();
+        assert_eq!(s.devices_out, 6);
+        assert_eq!(r.internal("mid2"), Some("mid2"));
     }
 
     #[test]

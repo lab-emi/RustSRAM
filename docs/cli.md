@@ -4,7 +4,7 @@
 
 - Every command operates on an explicit `--workspace <dir>`, acquires `workspace.lock`, never prompts interactively, and emits one structured `rusteda.v1` JSON envelope on `stdout`.
 - Every mutating command requires `--base-rev <rev>` and fails cleanly with `REVISION_CONFLICT` on stale state.
-- Every compiled macro records a SHA-256 manifest pinning all 43 IHP SG13G2 PDK files, tool versions, views, and gate verdicts.
+- Every compiled macro records a SHA-256 manifest for the selected PDK's pinned files, tool versions, views, and gate verdicts.
 
 ## Specification Format (`spec.toml`)
 
@@ -47,20 +47,25 @@ rustsram compile \
 
 Options: `--tech <path>` (override built-in PDK description), `--pdk-root <dir>` (override `$RUSTSRAM_PDK_ROOT`).
 
+Select the built-in technology with `pdk = "ihp-sg13g2"`, `"sky130hd"`, or `"gf180mcu-7t5v0"` in the specification.
+
 ### `rustsram characterize`
 
-Characterize a compiled macro via post-layout Magic extraction + ngspice simulation across all timing corners (`slow_1p08V_125C`, `typ_1p20V_25C`, `fast_1p32V_m55C`), producing Liberty (`.lib`) files and `characterisation.json`:
+Characterize a compiled macro by extracting its layout and simulating it across the technology's timing corners. The command produces Liberty (`.lib`) files and `characterisation.json`.
 
 ```sh
 rustsram characterize \
   --workspace .work/ws \
   --base-rev rev1 \
   --macro sram_64x8_mux4 \
+  --backend native \
   --threads 3 \
   --scratch .work/scratch
 ```
 
 Key flags:
+- `--backend native` uses `rustrcx` and `rustspice` on `PATH`. Set `RUSTSRAM_OSDI_DIR` to the directory containing compiled compact models if they live outside the PDK. The native bindings load PSP modules for IHP and `bsim4.osdi` for SKY130 and GF180MCU. The default `--backend referee` uses Magic and ngspice.
+- `--size-periphery` evaluates driver candidates with the native backend and uses the resulting timing sensitivities to select a candidate. Supply `--access-time-ps`, `--output-slew-ps`, or both. The selected candidate's views and sizing receipt are stored in the same revision.
 - `--whole-macro` / `--critical-path`: override the automatic 12,000-transistor critical-path reduction threshold (supported across `1rw`, `2rw`, and `1r1w` SRAMs).
 - `--no-period-scan`: derive minimum period from single-run recovery instead of scanning shorter periods.
 - `--scan-parallel <N>`: parallel periods per corner during period scanning (default `4`).
@@ -68,13 +73,14 @@ Key flags:
 
 ### `rustsram verify`
 
-Run every acceptance gate (KLayout DRC main/maximal/antenna/density, KLayout LVS, Icarus Verilog logic, Magic + ngspice 5-corner + mismatch simulation, and Verilog/Liberty model agreement), each paired with its mandatory defect control:
+Run the selected verification backend. The referee backend runs KLayout, Icarus Verilog, Magic, and ngspice. The native backend uses RustDRC for main and antenna, RustLVS with RustRCX for connectivity, RustSim for the gate-level testbench and wiring mutant, and RustSpice for circuit simulation. Its JSON records `legacy_tool_calls: 0` and reports unavailable checks as `unverified`.
 
 ```sh
 rustsram verify \
   --workspace .work/ws \
   --base-rev rev2 \
   --macro sram_64x8_mux4 \
+  --backend native \
   --threads 4 \
   --scratch .work/scratch
 ```

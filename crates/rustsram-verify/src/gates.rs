@@ -21,7 +21,7 @@ pub fn drc_check_name(deck: &str) -> String {
     format!("drc_{deck}")
 }
 
-fn evidence(base: &Path, files: &[&Path]) -> Vec<FileRecord> {
+pub(crate) fn evidence(base: &Path, files: &[&Path]) -> Vec<FileRecord> {
     let mut out = Vec::new();
     for f in files {
         if let (Ok(sha256), Ok(meta)) = (sha256_file(f), fs::metadata(f)) {
@@ -51,7 +51,7 @@ fn list(report: &DrcReport, tech: &Tech, chip_level: bool) -> String {
 }
 
 /// The defect a DRC deck is paired with.
-fn defect_of(deck: &str) -> Defect {
+pub(crate) fn defect_of(deck: &str) -> Defect {
     // The main deck holds the width and spacing rules; the maximal deck the enclosure,
     // minimum-area, slot and latch-up rules.
     match deck {

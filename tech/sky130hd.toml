@@ -1,0 +1,348 @@
+# SPDX-License-Identifier: Apache-2.0
+# SKY130A, sky130_fd_sc_hd. Distances are in nanometres (1,000 DBU per µm).
+
+name = "sky130hd"
+dbu_per_um = 1000
+manufacturing_grid = 5
+boundary_layer = [235, 4]
+
+[pdk]
+source = "https://github.com/google/skywater-pdk"
+version = "sky130A (open_pdks)"
+revision = "e7a6777d157a9d94c7ac757457b9e4309e9e9000"
+
+[pdk.files]
+"SOURCES" = "fc73a69153ae0a9c70e5871471d353dd2b4a4039afd6bf2ac42fb6026789029f"
+"libs.ref/sky130_fd_sc_hd/cdl/sky130_fd_sc_hd.cdl" = "c5ad822d02fcd67ce5c387346cd3f89f05e21624725825773d51a5ac338d7091"
+"libs.ref/sky130_fd_sc_hd/gds/sky130_fd_sc_hd.gds" = "ac7d90842f2bfbc904b71c163f228841b764f7fbef81ea8956e14113f440bed8"
+"libs.ref/sky130_fd_sc_hd/lef/sky130_fd_sc_hd.lef" = "07836652e4cd940f141a6330c6d8645d9220dba8fb6fa899dd0cf91ccad0940d"
+"libs.ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__ff_n40C_1v95.lib" = "fb61d91c55a7f85b1989e8149d040b13ba5e7f5478f5bf0c3c16c5da30720139"
+"libs.ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__ss_100C_1v60.lib" = "9b24f0db3967ac67b4cae1f74bb480fd47922d18d0ed577e3c121739b412c361"
+"libs.ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__tt_025C_1v80.lib" = "8e78e14442062dba34d414fca6490b2f6b96038d4510d1438ca44fee31487135"
+"libs.ref/sky130_fd_sc_hd/spice/sky130_fd_sc_hd.spice" = "6dec6626decd1ee15afacafab9925b1a336ab344b7b5e1bec9d7483f2a6badc3"
+"libs.ref/sky130_fd_sc_hd/techlef/sky130_fd_sc_hd__nom.tlef" = "5de46c6f7c2cf82599b93d30a6459465f770f63c85b36182c672782219938519"
+"libs.ref/sky130_fd_sc_hd/verilog/primitives.v" = "7d4b1441d06b0f2b9662befa675a0484d77149e04eb42a5f1fa2d4cfded7b2ce"
+"libs.ref/sky130_fd_sc_hd/verilog/sky130_fd_sc_hd.v" = "4a183a476baef9abb68d82808d24d8f2907ed7b6cdebff8d03002f45b12e7833"
+"libs.tech/klayout/drc/sky130A_mr.drc" = "caf4a6b08cb12f78d6bb2d120737424c786b3bae8d6489234b9b269e91107bfc"
+"libs.tech/klayout/lvs/sky130.lvs" = "5b4ede4bdb4744b60e42c9b29baa93f40bb24430fb8f3a48a276a712a492ac38"
+"libs.tech/magic/sky130A.magicrc" = "ddc576f16214c7f82a9c8758f3d6cc4edb157bfccda751c49e73c263da46c214"
+"libs.tech/ngspice/corners/ff.spice" = "3635cfbfc67a8375c1c9fff99cd32bac57ef04cc0a9e7372d2b55e17599a4a04"
+"libs.tech/ngspice/corners/ss.spice" = "1a1c30ec682899f9c890f21b02fa225002cc6ff7577c304c38b491687c24abb8"
+"libs.tech/ngspice/corners/tt.spice" = "961b2e4f381bb8a6306a16840afacd8772b400b42cd4dee6c284d58e03983d9d"
+"libs.tech/ngspice/sky130.lib.spice" = "17c208a699228f5acb87bf59c09c22a4c4d3937b6766b4957737d34e8e075f64"
+
+[layers]
+nwell = { drawing = [64, 20] }
+diff = { drawing = [65, 20] }
+tap = { drawing = [65, 44] }
+poly = { drawing = [66, 20] }
+licon1 = { drawing = [66, 44] }
+nsdm = { drawing = [93, 44] }
+psdm = { drawing = [94, 20] }
+npc = { drawing = [95, 20] }
+li1 = { drawing = [67, 20], pin = [67, 16], text = [67, 5] }
+mcon = { drawing = [67, 44] }
+met1 = { drawing = [68, 20], pin = [68, 16], text = [68, 5] }
+via = { drawing = [68, 44] }
+met2 = { drawing = [69, 20], pin = [69, 16], text = [69, 5] }
+via2 = { drawing = [69, 44] }
+met3 = { drawing = [70, 20], pin = [70, 16], text = [70, 5] }
+via3 = { drawing = [70, 44] }
+met4 = { drawing = [71, 20], pin = [71, 16], text = [71, 5] }
+via4 = { drawing = [71, 44] }
+met5 = { drawing = [72, 20], pin = [72, 16], text = [72, 5] }
+
+[grid]
+# The signal layers use rotated via variants, giving vertical bitlines and
+# horizontal word lines above the li1 cell pins. Finer grid positions on met1
+# give access to cell pins while met2 and met3 use wider track spacing.
+pitch_x = 460
+pitch_y = 340
+offset_x = 0
+offset_y = 0
+cut_slide = 170
+
+[[routing]]
+name = "li1"
+dir = "vertical"
+width = 170
+space = 170
+wide_space = 170
+wide_width = 1000000
+min_area = 56100
+
+[[routing]]
+name = "met1"
+dir = "vertical"
+width = 260
+space = 140
+wide_space = 280
+wide_width = 3005
+min_area = 83000
+
+[[routing]]
+name = "met2"
+dir = "horizontal"
+track_stride = 2
+width = 280
+space = 140
+wide_space = 280
+wide_width = 3005
+min_area = 67600
+
+[[routing]]
+name = "met3"
+dir = "vertical"
+track_stride = 2
+width = 340
+space = 300
+wide_space = 400
+wide_width = 3005
+min_area = 240000
+
+[[routing]]
+name = "met4"
+dir = "horizontal"
+track_stride = 2
+width = 380
+space = 300
+wide_space = 400
+wide_width = 3005
+min_area = 240000
+
+[[routing]]
+name = "met5"
+dir = "horizontal"
+width = 1600
+space = 1600
+wide_space = 1600
+wide_width = 1000000
+min_area = 4000000
+
+[[vias]]
+name = "mcon"
+below = "li1"
+above = "met1"
+size = 170
+space = 190
+enc_below = 0
+endcap_below = 0
+enc_above = 30
+endcap_above = 60
+
+[[vias]]
+name = "via"
+below = "met1"
+above = "met2"
+size = 150
+space = 170
+enc_below = 55
+endcap_below = 85
+enc_above = 55
+endcap_above = 85
+
+[[vias]]
+name = "via2"
+below = "met2"
+above = "met3"
+size = 200
+space = 200
+enc_below = 40
+endcap_below = 85
+enc_above = 65
+endcap_above = 65
+
+[[vias]]
+name = "via3"
+below = "met3"
+above = "met4"
+size = 200
+space = 200
+enc_below = 65
+endcap_below = 65
+enc_above = 65
+endcap_above = 65
+
+[[vias]]
+name = "via4"
+below = "met4"
+above = "met5"
+size = 800
+space = 800
+enc_below = 190
+endcap_below = 190
+enc_above = 310
+endcap_above = 310
+
+[stdcells]
+site_width = 460
+row_height = 2720
+power = "VPWR"
+ground = "VGND"
+power_rail_layer = "met1"
+power_rail_half_width = 240
+lef = "libs.ref/sky130_fd_sc_hd/lef/sky130_fd_sc_hd.lef"
+gds = "libs.ref/sky130_fd_sc_hd/gds/sky130_fd_sc_hd.gds"
+cdl = "libs.ref/sky130_fd_sc_hd/cdl/sky130_fd_sc_hd.cdl"
+spice = "libs.ref/sky130_fd_sc_hd/spice/sky130_fd_sc_hd.spice"
+verilog = ["libs.ref/sky130_fd_sc_hd/verilog/primitives.v", "libs.ref/sky130_fd_sc_hd/verilog/sky130_fd_sc_hd.v"]
+verilog_defines = ["FUNCTIONAL"]
+liberty = "libs.ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__{corner}.lib"
+fillers = [
+    [8, "sky130_fd_sc_hd__fill_8"], [4, "sky130_fd_sc_hd__fill_4"],
+    [2, "sky130_fd_sc_hd__fill_2"], [1, "sky130_fd_sc_hd__fill_1"],
+]
+tied = { VNB = "ground", VPB = "power" }
+tap = { cell = "sky130_fd_sc_hd__tapvpwrvgnd_1", sites = 1, max_distance = 14000, padding = 1 }
+
+[stdcells.roles]
+latch = { cell = "sky130_fd_sc_hd__dlrtp_1", pins = { d = "D", gate = "GATE", reset_n = "RESET_B", q = "Q" } }
+dff = { cell = "sky130_fd_sc_hd__dfrtp_1", pins = { d = "D", clk = "CLK", reset_n = "RESET_B", q = "Q" } }
+dffn = { cell = "sky130_fd_sc_hd__dfrtp_1", pins = { d = "D", clk = "CLK", reset_n = "RESET_B", q = "Q" } }
+icg = { cell = "sky130_fd_sc_hd__dlclkp_1", pins = { en = "GATE", clk = "CLK", gclk = "GCLK" } }
+inv = { cell = "sky130_fd_sc_hd__inv_1", pins = { a = "A", y = "Y" }, drive_f = 0.115366e-12, input_f = 0.002240e-12 }
+inv2 = { cell = "sky130_fd_sc_hd__inv_2", pins = { a = "A", y = "Y" }, drive_f = 0.209666e-12, input_f = 0.004455e-12 }
+inv4 = { cell = "sky130_fd_sc_hd__inv_4", pins = { a = "A", y = "Y" }, drive_f = 0.360728e-12, input_f = 0.008973e-12 }
+inv8 = { cell = "sky130_fd_sc_hd__inv_8", pins = { a = "A", y = "Y" }, drive_f = 0.661021e-12, input_f = 0.017615e-12 }
+inv16 = { cell = "sky130_fd_sc_hd__inv_16", pins = { a = "A", y = "Y" }, drive_f = 1.126108e-12, input_f = 0.03358e-12 }
+delay = { cell = "sky130_fd_sc_hd__dlygate4sd3_1", pins = { a = "A", x = "X" }, sim_delay_ps = 500 }
+delay1 = { cell = "sky130_fd_sc_hd__dlygate4sd1_1", pins = { a = "A", x = "X" }, sim_delay_ps = 300 }
+buf = { cell = "sky130_fd_sc_hd__buf_2", pins = { a = "A", x = "X" } }
+buf4 = { cell = "sky130_fd_sc_hd__buf_4", pins = { a = "A", x = "X" } }
+buf8 = { cell = "sky130_fd_sc_hd__buf_8", pins = { a = "A", x = "X" } }
+and2 = { cell = "sky130_fd_sc_hd__and2_1", pins = { a = "A", b = "B", x = "X" } }
+and2s = { cell = "sky130_fd_sc_hd__and2_2", pins = { a = "A", b = "B", x = "X" } }
+and3 = { cell = "sky130_fd_sc_hd__and3_4", pins = { a = "A", b = "B", c = "C", x = "X" } }
+or2 = { cell = "sky130_fd_sc_hd__or2_1", pins = { a = "A", b = "B", x = "X" } }
+nand2 = { cell = "sky130_fd_sc_hd__nand2_1", pins = { a = "A", b = "B", y = "Y" }, drive_f = 0.093394e-12 }
+nand2s = { cell = "sky130_fd_sc_hd__nand2_2", pins = { a = "A", b = "B", y = "Y" } }
+nand2b2 = { cell = "sky130_fd_sc_hd__nand2b_2", pins = { a_n = "A_N", b = "B", y = "Y" } }
+nand3 = { cell = "sky130_fd_sc_hd__nand3_1", pins = { a = "A", b = "B", c = "C", y = "Y" }, drive_f = 0.063181e-12 }
+nand4 = { cell = "sky130_fd_sc_hd__nand4_1", pins = { a = "A", b = "B", c = "C", d = "D", y = "Y" }, drive_f = 0.048533e-12 }
+aoi21 = { cell = "sky130_fd_sc_hd__a21oi_1", pins = { a1 = "A1", a2 = "A2", b1 = "B1", y = "Y" } }
+aoi22 = { cell = "sky130_fd_sc_hd__a22oi_2", pins = { a1 = "A1", a2 = "A2", b1 = "B1", b2 = "B2", y = "Y" } }
+oai21 = { cell = "sky130_fd_sc_hd__o21ai_1", pins = { a1 = "A1", a2 = "A2", b1 = "B1", y = "Y" } }
+nor2 = { cell = "sky130_fd_sc_hd__nor2_1", pins = { a = "A", b = "B", y = "Y" } }
+nor2b = { cell = "sky130_fd_sc_hd__nor2b_1", pins = { a = "A", b_n = "B_N", y = "Y" } }
+nor3 = { cell = "sky130_fd_sc_hd__nor3_1", pins = { a = "A", b = "B", c = "C", y = "Y" } }
+nor4 = { cell = "sky130_fd_sc_hd__nor4_1", pins = { a = "A", b = "B", c = "C", d = "D", y = "Y" } }
+mux2 = { cell = "sky130_fd_sc_hd__mux2_1", pins = { a0 = "A0", a1 = "A1", s = "S", x = "X" } }
+einv = { cell = "sky130_fd_sc_hd__einvn_2", pins = { a = "A", enable_n = "TE_B", z = "Z" }, drive_f = 0.080576e-12, input_f = 0.004312e-12 }
+einv4 = { cell = "sky130_fd_sc_hd__einvn_4", pins = { a = "A", enable_n = "TE_B", z = "Z" }, drive_f = 0.151987e-12, input_f = 0.008287e-12 }
+einv8 = { cell = "sky130_fd_sc_hd__einvn_8", pins = { a = "A", enable_n = "TE_B", z = "Z" }, drive_f = 0.260935e-12, input_f = 0.016760e-12 }
+tiehi = { cell = "sky130_fd_sc_hd__conb_1", pins = { y = "HI" }, unused_outputs = ["LO"] }
+tielo = { cell = "sky130_fd_sc_hd__conb_1", pins = { y = "LO" }, unused_outputs = ["HI"] }
+
+[[corners]]
+name = "slow"
+vdd = 1.6
+temp_c = 100.0
+mos_section = "ss"
+stdcell_liberty = "ss_100C_1v60"
+timing_view = true
+
+[[corners]]
+name = "typ"
+vdd = 1.8
+temp_c = 25.0
+mos_section = "tt"
+stdcell_liberty = "tt_025C_1v80"
+timing_view = true
+
+[[corners]]
+name = "fast"
+vdd = 1.95
+temp_c = -40.0
+mos_section = "ff"
+stdcell_liberty = "ff_n40C_1v95"
+timing_view = true
+
+[models]
+mos_lib = "libs.tech/ngspice/sky130.lib.spice"
+osdi_dir = "libs.tech/ngspice/osdi"
+osdi = []
+native_osdi = ["bsim4.osdi"]
+
+[extract]
+tool = "magic"
+rcfile = "libs.tech/magic/sky130A.magicrc"
+parasitics = "device geometry, node and coupling capacitance"
+pull_up_model = "sky130_fd_pr__pfet_01v8"
+ext2spice = ["scale off"]
+
+[simulation]
+tool = "ngspice"
+reltol = 1e-3
+abstol = 1e-12
+vntol = 1e-6
+chgtol = 1e-17
+method = "trap"
+step_ps = 50.0
+max_step_ps = 400.0
+input_slew_ps = 100.0
+output_load_ff = 10.0
+level_margin = 0.1
+regfile_period_ps = 32000.0
+sram_period_ps = 36000.0
+mismatch_samples = 0
+
+[checks]
+tool = "klayout"
+drc_main = "libs.tech/klayout/drc/sky130A_mr.drc"
+drc_rules_json = ""
+drc_rules_default_json = ""
+lvs = "libs.tech/klayout/lvs/sky130.lvs"
+drc_args = []
+lvs_args = []
+lvs_match = "Congratulations! Netlists match."
+lvs_mismatch = "Netlists don't match"
+
+[checks.drc_decks]
+
+[bitcell_kit]
+gds = ""
+block = "rustsram_sky130_bitcell"
+edge = "rustsram_sky130_edge"
+power = "rustsram_sky130_straps"
+power_blocks = 1
+block_rows = 1
+block_columns = 1
+block_pitch = [26000, 10000]
+row_pitch = 10000
+block_box = [0, 0, 26000, 10000]
+edge_width = 500
+mirror_columns = false
+wordline_offsets = [7000]
+bitline_layer = "met1"
+bitlines = [
+    { column = 0, side = "true", x = 4750 },
+    { column = 0, side = "complement", x = 20750 },
+]
+bitline_end = 0
+wordline_layer = "met2"
+wordline_end = -250
+strap_layer = "met3"
+straps = [
+    { supply = "ground", x0 = 400, x1 = 2800 },
+    { supply = "power", x0 = 7600, x1 = 10300 },
+]
+strap_span = [0, 10000]
+wordline_load_f = 3.0e-15
+bitline_load_f = 2.0e-15
+bitline_base_f = 10.0e-15
+cell_subckt = "rustsram_sky130_bitcell"
+edge_subckt = ""
+edge_netlist = ""
+cell_netlist = """
+.SUBCKT rustsram_sky130_bitcell BLC BLT WL VPWR VGND
+Maccess_t BLT WL q VGND sky130_fd_pr__nfet_01v8 W=0.420u L=0.150u
+Maccess_c BLC WL qb VGND sky130_fd_pr__nfet_01v8 W=0.420u L=0.150u
+Mpull_t q qb VGND VGND sky130_fd_pr__nfet_01v8 W=0.840u L=0.150u
+Mpull_c qb q VGND VGND sky130_fd_pr__nfet_01v8 W=0.840u L=0.150u
+Mload_t q qb VPWR VPWR sky130_fd_pr__pfet_01v8 W=0.420u L=0.150u
+Mload_c qb q VPWR VPWR sky130_fd_pr__pfet_01v8 W=0.420u L=0.150u
+.ENDS rustsram_sky130_bitcell
+"""
+
+[bitcell_kit.assembly]
+kind = "sky130"

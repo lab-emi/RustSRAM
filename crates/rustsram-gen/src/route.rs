@@ -59,6 +59,8 @@ pub struct RouteGrid {
     pub ny: u32,
     /// For each layer, whether its wires are vertical.
     pub vertical: Vec<bool>,
+    /// Number of neighbouring nodes reserved along each track at a wire end.
+    pub guard: Vec<u32>,
 }
 
 impl RouteGrid {
@@ -80,19 +82,21 @@ impl RouteGrid {
     }
 
     /// The neighbours of a node along its track.
-    pub fn along(&self, node: u32) -> [Option<u32>; 2] {
+    pub fn along(&self, node: u32) -> impl Iterator<Item = u32> {
         let (layer, ix, iy) = self.split(node);
-        if self.vertical[layer as usize] {
-            [
-                (iy > 0).then(|| node - self.nx),
-                (iy + 1 < self.ny).then(|| node + self.nx),
-            ]
+        let (at, length, step) = if self.vertical[layer as usize] {
+            (iy, self.ny, self.nx)
         } else {
+            (ix, self.nx, 1)
+        };
+        (1..=self.guard[layer as usize]).flat_map(move |gap| {
             [
-                (ix > 0).then(|| node - 1),
-                (ix + 1 < self.nx).then(|| node + 1),
+                (at >= gap).then(|| node - gap * step),
+                (at + gap < length).then(|| node + gap * step),
             ]
-        }
+            .into_iter()
+            .flatten()
+        })
     }
 }
 
@@ -183,6 +187,7 @@ const WIDEN_STEP: u32 = 2;
 const HISTORY_STEP: f32 = 0.4;
 /// Search windows: tracks added around the two ends, tried in order before the whole grid.
 const WINDOWS: [u32; 2] = [6, 40];
+const CLOSED_TRACK_NODE: u32 = u32::MAX - 1;
 
 /// The router state.
 #[derive(Debug)]
@@ -271,9 +276,7 @@ impl Router {
             && self
                 .grid
                 .along(id)
-                .into_iter()
-                .flatten()
-                .all(|n| mine(n) || self.hard[n as usize] == u32::MAX)
+                .all(|n| mine(n) || self.hard[n as usize] >= CLOSED_TRACK_NODE)
     }
 
     /// Closes a node to every net, unless a net owns it already. As with a claimed node,
@@ -285,12 +288,24 @@ impl Router {
         }
     }
 
+    /// Closes one node where artwork crosses the track with room to the next node.
+    pub(crate) fn close_node(&mut self, layer: u32, ix: u32, iy: u32) {
+        let id = self.grid.id(layer, ix, iy) as usize;
+        if self.hard[id] == 0 {
+            self.hard[id] = CLOSED_TRACK_NODE;
+        }
+    }
+
     fn blocked(&self, node: u32, net: u32) -> bool {
         let foreign = |n: u32| {
             let h = self.hard[n as usize];
             h != 0 && h != net + 1
         };
-        foreign(node) || self.grid.along(node).into_iter().flatten().any(foreign)
+        foreign(node)
+            || self
+                .grid
+                .along(node)
+                .any(|n| self.hard[n as usize] != CLOSED_TRACK_NODE && foreign(n))
     }
 
     /// Cost factor of putting `net` on `node`, or `None` if the node is not available.
@@ -299,7 +314,7 @@ impl Router {
             return None;
         }
         let mut others = self.count[node as usize] as f32;
-        for n in self.grid.along(node).into_iter().flatten() {
+        for n in self.grid.along(node) {
             others += self.count[n as usize] as f32;
         }
         let mut f = (1.0 + self.history[node as usize]) * (1.0 + present * others);
@@ -585,6 +600,29 @@ impl Router {
                 }
             }
             let Some(path) = path else {
+                if std::env::var_os("RUSTSRAM_ROUTE_TRACE").is_some() {
+                    eprintln!(
+                        "route: {} -> {} from {:?} to {:?}",
+                        task.name,
+                        terminal.name,
+                        if let Some(f) = first {
+                            task.terminals[f]
+                                .candidates
+                                .iter()
+                                .map(|c| self.grid.id(0, c.ix, c.iy))
+                                .collect()
+                        } else {
+                            tree.clone()
+                        }
+                        .iter()
+                        .map(|&id| (self.grid.split(id), self.blocked(id, task.net)))
+                        .collect::<Vec<_>>(),
+                        targets
+                            .iter()
+                            .map(|&id| (self.grid.split(id), self.blocked(id, task.net)))
+                            .collect::<Vec<_>>(),
+                    );
+                }
                 return Err(GenError::Route(format!(
                     "net {}: no path to pin {}",
                     task.name, terminal.name
@@ -654,7 +692,7 @@ impl Router {
         let mut bad = false;
         for &n in &route.nodes {
             let mut clash = self.count[n as usize] > 1;
-            for m in self.grid.along(n).into_iter().flatten() {
+            for m in self.grid.along(n) {
                 let c = self.count[m as usize];
                 if c > 1 || (c == 1 && self.owner[m as usize] != route.net + 1) {
                     clash = true;
@@ -716,6 +754,8 @@ impl Router {
         }
         let mut reroutes = vec![0u32; tasks.len()];
         let mut iterations = 0;
+        let mut least_conflicts = tasks.len();
+        let mut last_improvement = 0;
         // For studying convergence: the number of nets in conflict after every round.
         let trace = std::env::var_os("RUSTSRAM_ROUTE_TRACE").is_some();
         loop {
@@ -737,9 +777,12 @@ impl Router {
                     tasks.len()
                 );
             }
-            // A quarter of all nets still fighting after 30 rounds: the grid is too small
-            // for the demand, and further rounds only cost time.
-            let hopeless = iterations >= 30 && bad.len() * 4 > tasks.len();
+            if bad.len() < least_conflicts {
+                least_conflicts = bad.len();
+                last_improvement = iterations;
+            }
+            // Retry on a roomier grid if congestion stays high and negotiation stalls.
+            let hopeless = iterations - last_improvement >= 30 && bad.len() * 4 > tasks.len();
             if iterations == self.opts.max_iterations || hopeless {
                 // Name the first few nets with the nodes they fight over and their rivals.
                 let name_of: std::collections::BTreeMap<u32, &str> =
@@ -757,8 +800,7 @@ impl Router {
                     let mut clashes = Vec::new();
                     for &n in &r.nodes {
                         let mut rivals: Vec<u32> = Vec::new();
-                        for m in std::iter::once(n).chain(self.grid.along(n).into_iter().flatten())
-                        {
+                        for m in std::iter::once(n).chain(self.grid.along(n)) {
                             rivals.extend(
                                 holders
                                     .get(&m)
@@ -850,6 +892,7 @@ mod tests {
         Terminal {
             name: name.into(),
             candidates: vec![Access {
+                direct: false,
                 ix,
                 iy,
                 patch: None,
@@ -865,6 +908,7 @@ mod tests {
             nx: 24,
             ny: 24,
             vertical: vec![true, false, true],
+            guard: vec![1; 3],
         }
     }
 
@@ -879,7 +923,7 @@ mod tests {
         }
         for r in routes {
             for &n in &r.nodes {
-                for m in grid.along(n).into_iter().flatten() {
+                for m in grid.along(n) {
                     let o = owner[m as usize];
                     assert!(
                         o == 0 || o == r.net + 1,
@@ -984,6 +1028,7 @@ mod tests {
             nx: 10_000,
             ny: 10_000,
             vertical: vec![true, false, true],
+            guard: vec![1; 3],
         };
         assert!(Router::new(big, RouteOptions::default()).is_err());
     }

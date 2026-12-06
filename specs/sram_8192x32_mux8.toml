@@ -1,0 +1,8 @@
+name = "sram_8192x32_mux8"
+product = "sram"
+pdk = "ihp-sg13g2"
+words = 8192
+width = 32
+ports = "1rw"
+column_mux = 8
+chip_enable = true

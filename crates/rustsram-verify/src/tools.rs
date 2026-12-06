@@ -208,6 +208,29 @@ pub fn run(
     log: &Path,
     limits: Limits,
 ) -> Result<Run, ToolError> {
+    run_inner(tool, args, cwd, None, log, limits)
+}
+
+/// Runs a tool with stdout redirected to a separate file for structured reports.
+pub(crate) fn run_with_stdout(
+    tool: &str,
+    args: &[String],
+    cwd: &Path,
+    stdout: &Path,
+    log: &Path,
+    limits: Limits,
+) -> Result<Run, ToolError> {
+    run_inner(tool, args, cwd, Some(stdout), log, limits)
+}
+
+fn run_inner(
+    tool: &str,
+    args: &[String],
+    cwd: &Path,
+    stdout: Option<&Path>,
+    log: &Path,
+    limits: Limits,
+) -> Result<Run, ToolError> {
     let exe = which(tool).ok_or_else(|| ToolError::Missing(tool.to_string()))?;
     let io = |source| ToolError::Io {
         tool: tool.to_string(),
@@ -230,7 +253,11 @@ pub fn run(
         None => Command::new(exe),
     };
     command.args(args).current_dir(cwd).stdin(Stdio::null());
-    command.stdout(file.try_clone().map_err(io)?).stderr(file);
+    let output = match stdout {
+        Some(path) => std::fs::File::create(path),
+        None => file.try_clone(),
+    };
+    command.stdout(output.map_err(io)?).stderr(file);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;

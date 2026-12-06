@@ -101,9 +101,10 @@ pub fn structural_scaled(
             .map(|(pin, net)| format!(".{pin}({})", design.nets[net.0 as usize]))
             .collect();
         let scale = match scatter {
-            Some((seed, spread)) => {
-                format!(" #(.SCALE({:.4}))", delay_factor(&inst.name, seed, spread))
-            }
+            Some((seed, spread)) => format!(
+                " #(.SCALE({:.0}))",
+                10_000.0 * delay_factor(&inst.name, seed, spread)
+            ),
             None => String::new(),
         };
         writeln!(
@@ -152,7 +153,7 @@ pub fn delayed_cells(
         let cell_pins = &pins[cell];
         let names: Vec<&str> = cell_pins.iter().map(|p| p.0.as_str()).collect();
         writeln!(s, "module {cell}{suffix} ({});", names.join(", ")).unwrap();
-        writeln!(s, "  parameter real SCALE = 1.0;").unwrap();
+        writeln!(s, "  parameter SCALE = 10000;").unwrap();
         let mut conns = Vec::new();
         for (pin, dir) in cell_pins {
             match dir {
@@ -160,7 +161,7 @@ pub fn delayed_cells(
                     writeln!(s, "  output {pin};\n  wire {pin}__u;").unwrap();
                     writeln!(
                         s,
-                        "  assign #({} * SCALE) {pin} = {pin}__u;",
+                        "  assign #(({} * SCALE + 5000) / 10000) {pin} = {pin}__u;",
                         delay_ps.get(cell).copied().unwrap_or(100)
                     )
                     .unwrap();
@@ -660,6 +661,30 @@ pub fn testbench(
         period_ps,
         seed,
         None,
+        false,
+    )
+}
+
+/// The same gate comparison using a portable PRNG and a startup driver for the access latch.
+pub fn native_testbench(
+    spec: &MemorySpec,
+    design: &Design,
+    dut_module: &str,
+    ref_module: &str,
+    cycles: u32,
+    period_ps: u32,
+    seed: u32,
+) -> String {
+    bench(
+        spec,
+        design,
+        Some(dut_module),
+        ref_module,
+        cycles,
+        period_ps,
+        seed.max(1),
+        None,
+        true,
     )
 }
 
@@ -681,7 +706,9 @@ pub fn vector_testbench(
     seed: u32,
     words: Option<&[u32]>,
 ) -> String {
-    bench(spec, design, None, ref_module, cycles, 40_000, seed, words)
+    bench(
+        spec, design, None, ref_module, cycles, 40_000, seed, words, false,
+    )
 }
 
 /// A testbench that applies given values to `ref_module` and writes the vectors of
@@ -982,6 +1009,7 @@ fn bench(
     period_ps: u32,
     seed: u32,
     words: Option<&[u32]>,
+    portable: bool,
 ) -> String {
     let ports = interface(design);
     let org = spec.organisation();
@@ -1086,14 +1114,30 @@ fn bench(
         // The access latch of the circuit powers up in either state and clears itself; a
         // logic simulation cannot resolve the unknown, so the latch is held idle until
         // the first clock edge has loaded the flip-flop that starts it.
-        for (port, _, _) in &sram_ports {
-            let flag = format!("n_{}run", port.to_lowercase());
+        if portable {
             writeln!(
                 s,
-                "  initial begin force dut.{flag} = 1'b0; @(posedge {clock}); #{}; release dut.{flag}; end",
+                "  reg startup = 1'b1;\n  initial begin @(posedge {clock}); #{}; startup = 1'b0; end",
                 period_ps / 20
             )
             .unwrap();
+        }
+        for (port, _, _) in &sram_ports {
+            let flag = format!("n_{}run", port.to_lowercase());
+            if portable {
+                writeln!(
+                    s,
+                    "  assign (supply0, supply1) dut.{flag} = startup ? 1'b0 : 1'bz;"
+                )
+                .unwrap();
+            } else {
+                writeln!(
+                    s,
+                    "  initial begin force dut.{flag} = 1'b0; @(posedge {clock}); #{}; release dut.{flag}; end",
+                    period_ps / 20
+                )
+                .unwrap();
+            }
         }
     }
     // Compare shortly before the inputs change.
@@ -1159,11 +1203,7 @@ fn bench(
     .unwrap();
     writeln!(s, "  end endtask").unwrap();
     // `phase`: 1 writes the next word, 2 reads the next word back, 0 is random.
-    writeln!(
-        s,
-        "  task randomize; input [1:0] phase; reg fill; begin\n    fill = (phase == 2'd1);"
-    )
-    .unwrap();
+    let randomize = s.len();
     for (index, (port, reads, writes)) in sram_ports.iter().enumerate() {
         // Ports that read and write: both fill the memory, the second from the last word
         // down; the words are then read back, the second port half the memory ahead of
@@ -1328,7 +1368,8 @@ fn bench(
             .unwrap();
         }
     }
-    writeln!(s, "  end endtask").unwrap();
+    let assignments = s.split_off(randomize);
+    stimulus_task(&mut s, &assignments, portable);
     writeln!(s, "  initial begin").unwrap();
     writeln!(s, "    cycle = 0;\n    randomize(2'd1);").unwrap();
     writeln!(
@@ -1362,6 +1403,34 @@ fn bench(
     // it was written), which no value of the circuit can contradict.
     writeln!(s, "    $display(\"RESULT checks=%0d mismatches=%0d bits=%0d unknown=%0d\", checks, mismatches, bits, unknown);\n    $finish;\n  end\nendmodule").unwrap();
     s
+}
+
+fn stimulus_task(s: &mut String, assignments: &str, portable: bool) {
+    s.push_str("  task randomize; input [1:0] phase; reg fill;\n");
+    if portable {
+        // The xorshift32 generator uses only integer operators. Each random operand
+        // gets a fresh value so wide data, masks, and different ports vary independently.
+        let parts: Vec<_> = assignments.split("$random(seed)").collect();
+        for i in 1..parts.len() {
+            writeln!(s, "    reg [31:0] random_{i};").unwrap();
+        }
+        s.push_str("  begin\n    fill = (phase == 2'd1);\n");
+        for i in 1..parts.len() {
+            writeln!(
+                s,
+                "    seed = seed ^ (seed << 13);\n    seed = seed ^ (seed >> 17);\n    seed = seed ^ (seed << 5);\n    random_{i} = seed;"
+            )
+            .unwrap();
+        }
+        s.push_str(parts[0]);
+        for (i, part) in parts.iter().enumerate().skip(1) {
+            write!(s, "random_{i}{part}").unwrap();
+        }
+    } else {
+        s.push_str("  begin\n    fill = (phase == 2'd1);\n");
+        s.push_str(assignments);
+    }
+    s.push_str("  end endtask\n");
 }
 
 fn org_chunks(bits: u32) -> u32 {

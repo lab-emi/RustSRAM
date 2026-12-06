@@ -4,10 +4,8 @@
 # Lengths are database units (1 nm). Rule values are those of the cell library's tech LEF
 # (libs.ref/gf180mcu_fd_sc_mcu7t5v0/techlef/gf180mcu_fd_sc_mcu7t5v0__nom.tlef).
 #
-# STATE: a draft for phase 2. It loads, and register files are generated and placed with
-# it. Nothing has passed a deck or a simulation with it yet: the sections [checks],
-# [extract], [models] and [simulation] name the PDK's files and are otherwise untested, and
-# no file is pinned by hash.
+# The SRAM array uses the high-voltage six-transistor primitives from the installed
+# GF180 SRAM IP library. The periphery is built from the 7-track 5 V library.
 
 name = "gf180mcu-7t5v0"
 dbu_per_um = 1000
@@ -17,9 +15,25 @@ boundary_layer = [0, 0]
 [pdk]
 source = "https://github.com/google/gf180mcu-pdk"
 version = "gf180mcuD"
-revision = "unpinned"
+revision = "package-sha256:ed7228f6a47790ce8d9f717d59513a0ae86a2c4e5d35bf605875e4b799dc0c09"
 
 [pdk.files]
+"libs.ref/gf180mcu_fd_ip_sram/gds/gf180mcu_fd_ip_sram__sram64x8m8wm1.gds" = "67aecc360fa050b140b11380f3d57d5afd206427a74eea4b6e6aa08cbf5e6e12"
+"libs.ref/gf180mcu_fd_sc_mcu7t5v0/cdl/gf180mcu_fd_sc_mcu7t5v0.cdl" = "8c7f781f8bd314070f390559ec09ffdab07d7cb25533a9790df62a43f99ff175"
+"libs.ref/gf180mcu_fd_sc_mcu7t5v0/gds/gf180mcu_fd_sc_mcu7t5v0.gds" = "6d7ff50c68f31b81528b4466111b0acb99b916112297972e57e22a0bf5d109cc"
+"libs.ref/gf180mcu_fd_sc_mcu7t5v0/lef/gf180mcu_fd_sc_mcu7t5v0.lef" = "47dadf84c21b20f558d043c36271632f07b1c2c2a595b118e2e1050ebb74349b"
+"libs.ref/gf180mcu_fd_sc_mcu7t5v0/lib/gf180mcu_fd_sc_mcu7t5v0__ff_n40C_5v50.lib" = "e52a6914d8c060ca4fa45690a49735102b12d5bdb0937ab9c805b6fb1d325a59"
+"libs.ref/gf180mcu_fd_sc_mcu7t5v0/lib/gf180mcu_fd_sc_mcu7t5v0__ss_125C_4v50.lib" = "7c74eded15daf0e3ca5650c66176ff00eb81d684476f0cdf53f1feaa7275cfa3"
+"libs.ref/gf180mcu_fd_sc_mcu7t5v0/lib/gf180mcu_fd_sc_mcu7t5v0__tt_025C_5v00.lib" = "e60758f8fceaa6cb4db6bc1674c654bdcef6a7228d3366a1faee803d544b59ad"
+"libs.ref/gf180mcu_fd_sc_mcu7t5v0/spice/gf180mcu_fd_sc_mcu7t5v0.spice" = "0e126c5e10e45e705a83acfa47f6fd2c4ef0357e99c339dec43cdc16bfb13664"
+"libs.ref/gf180mcu_fd_sc_mcu7t5v0/techlef/gf180mcu_fd_sc_mcu7t5v0__nom.tlef" = "842b186318d53844561af4ec530b4e30d8ba519bcc58d512a363ef255acc7abd"
+"libs.ref/gf180mcu_fd_sc_mcu7t5v0/verilog/gf180mcu_fd_sc_mcu7t5v0.v" = "9a21c5f98200acfe77d8ba52067164e0802284dc1c1e117f0e64fb6ac42eb64b"
+"libs.ref/gf180mcu_fd_sc_mcu7t5v0/verilog/primitives.v" = "ccc0f447f71ce35c635e08d49eb0ed77aa2ec91cf31d8e3e45a246114d3cae92"
+"libs.tech/klayout/tech/drc/gf180mcu.drc" = "e7c7d2597890cfcb4cf0e5312f5652051a119fb3e1cc1772a6e5c04594bc65d8"
+"libs.tech/klayout/tech/lvs/gf180mcu.lvs" = "f8c043ce72a16592dd829394b4189c4a05588de8460614e7541476a8b33a74d5"
+"libs.tech/magic/gf180mcuD.magicrc" = "1ba29a9b7d78e902edb1a8128db148ea7e194be92064e503a4b49111e402889a"
+"libs.tech/ngspice/design.ngspice" = "7e222f050318388f37543a64fbd0be55cc15e4b93f57501a09f7c159c4c9e561"
+"libs.tech/ngspice/sm141064.ngspice" = "69a7ab877344a6d477fdd11440457f64e7ad88a624504a737a161da463de8bc8"
 
 [layers]
 Nwell = { drawing = [21, 0] }
@@ -99,15 +113,14 @@ wide_space = 600
 wide_width = 10005
 min_area = 562500
 
-# Vn.1, Vn.2a; enclosures of the tech LEF: 0.06 at the ends of a wire, 0.01 at its sides
-# (0.00 on Metal1 below Via1).
+# Vn.1, Vn.2a; 0.06 µm enclosure at the ends of a wire and 0.01 µm at its sides.
 [[vias]]
 name = "Via1"
 below = "Metal1"
 above = "Metal2"
 size = 260
 space = 260
-enc_below = 0
+enc_below = 10
 endcap_below = 60
 enc_above = 10
 endcap_above = 60
@@ -178,19 +191,20 @@ latch = { cell = "gf180mcu_fd_sc_mcu7t5v0__latrnq_1", pins = { d = "D", gate = "
 dff = { cell = "gf180mcu_fd_sc_mcu7t5v0__dffrnq_1", pins = { d = "D", clk = "CLK", reset_n = "RN", q = "Q" }, sim_delay_ps = 500 }
 # The clock gate has a test enable, which is tied off.
 icg = { cell = "gf180mcu_fd_sc_mcu7t5v0__icgtp_1", pins = { en = "E", clk = "CLK", gclk = "Q" }, tied = { TE = "low" }, sim_delay_ps = 300 }
-inv = { cell = "gf180mcu_fd_sc_mcu7t5v0__inv_1", pins = { a = "I", y = "ZN" } }
-inv2 = { cell = "gf180mcu_fd_sc_mcu7t5v0__inv_2", pins = { a = "I", y = "ZN" } }
-inv4 = { cell = "gf180mcu_fd_sc_mcu7t5v0__inv_4", pins = { a = "I", y = "ZN" } }
-inv8 = { cell = "gf180mcu_fd_sc_mcu7t5v0__inv_8", pins = { a = "I", y = "ZN" } }
+inv = { cell = "gf180mcu_fd_sc_mcu7t5v0__inv_1", pins = { a = "I", y = "ZN" }, drive_f = 0.2393e-12, input_f = 0.004846e-12 }
+inv2 = { cell = "gf180mcu_fd_sc_mcu7t5v0__inv_2", pins = { a = "I", y = "ZN" }, drive_f = 0.4787e-12, input_f = 0.0095e-12 }
+inv4 = { cell = "gf180mcu_fd_sc_mcu7t5v0__inv_4", pins = { a = "I", y = "ZN" }, drive_f = 0.9607e-12, input_f = 0.01882e-12 }
+inv8 = { cell = "gf180mcu_fd_sc_mcu7t5v0__inv_8", pins = { a = "I", y = "ZN" }, drive_f = 1.915e-12, input_f = 0.03814e-12 }
+inv16 = { cell = "gf180mcu_fd_sc_mcu7t5v0__inv_16", pins = { a = "I", y = "ZN" }, drive_f = 3.811e-12, input_f = 0.07656e-12 }
 delay = { cell = "gf180mcu_fd_sc_mcu7t5v0__dlyb_1", pins = { a = "I", x = "Z" }, sim_delay_ps = 700 }
 buf = { cell = "gf180mcu_fd_sc_mcu7t5v0__buf_2", pins = { a = "I", x = "Z" } }
 buf4 = { cell = "gf180mcu_fd_sc_mcu7t5v0__buf_4", pins = { a = "I", x = "Z" } }
 buf8 = { cell = "gf180mcu_fd_sc_mcu7t5v0__buf_8", pins = { a = "I", x = "Z" } }
 and2 = { cell = "gf180mcu_fd_sc_mcu7t5v0__and2_1", pins = { a = "A1", b = "A2", x = "Z" } }
 or2 = { cell = "gf180mcu_fd_sc_mcu7t5v0__or2_1", pins = { a = "A1", b = "A2", x = "Z" } }
-nand2 = { cell = "gf180mcu_fd_sc_mcu7t5v0__nand2_1", pins = { a = "A1", b = "A2", y = "ZN" } }
-nand3 = { cell = "gf180mcu_fd_sc_mcu7t5v0__nand3_1", pins = { a = "A1", b = "A2", c = "A3", y = "ZN" } }
-nand4 = { cell = "gf180mcu_fd_sc_mcu7t5v0__nand4_1", pins = { a = "A1", b = "A2", c = "A3", d = "A4", y = "ZN" } }
+nand2 = { cell = "gf180mcu_fd_sc_mcu7t5v0__nand2_1", pins = { a = "A1", b = "A2", y = "ZN" }, drive_f = 0.219e-12 }
+nand3 = { cell = "gf180mcu_fd_sc_mcu7t5v0__nand3_1", pins = { a = "A1", b = "A2", c = "A3", y = "ZN" }, drive_f = 0.1738e-12 }
+nand4 = { cell = "gf180mcu_fd_sc_mcu7t5v0__nand4_1", pins = { a = "A1", b = "A2", c = "A3", d = "A4", y = "ZN" }, drive_f = 0.1343e-12 }
 aoi22 = { cell = "gf180mcu_fd_sc_mcu7t5v0__aoi22_1", pins = { a1 = "A1", a2 = "A2", b1 = "B1", b2 = "B2", y = "ZN" } }
 nor2 = { cell = "gf180mcu_fd_sc_mcu7t5v0__nor2_1", pins = { a = "A1", b = "A2", y = "ZN" } }
 nor3 = { cell = "gf180mcu_fd_sc_mcu7t5v0__nor3_1", pins = { a = "A1", b = "A2", c = "A3", y = "ZN" } }
@@ -198,6 +212,21 @@ nor4 = { cell = "gf180mcu_fd_sc_mcu7t5v0__nor4_1", pins = { a = "A1", b = "A2", 
 mux2 = { cell = "gf180mcu_fd_sc_mcu7t5v0__mux2_1", pins = { a0 = "I0", a1 = "I1", s = "S", x = "Z" } }
 tiehi = { cell = "gf180mcu_fd_sc_mcu7t5v0__tieh", pins = { y = "Z" } }
 tielo = { cell = "gf180mcu_fd_sc_mcu7t5v0__tiel", pins = { y = "ZN" } }
+# The high-voltage library has a resettable flop with one output. The generator
+# makes the complement with an inverter. The extra inversions below follow the
+# function and three-state expressions in the foundry Liberty.
+dffn = { cell = "gf180mcu_fd_sc_mcu7t5v0__dffrnq_1", pins = { d = "D", clk = "CLK", reset_n = "RN", q = "Q" }, sim_delay_ps = 500 }
+aoi21 = { cell = "gf180mcu_fd_sc_mcu7t5v0__aoi21_1", pins = { a1 = "A1", a2 = "A2", b1 = "B", y = "ZN" } }
+oai21 = { cell = "gf180mcu_fd_sc_mcu7t5v0__oai21_2", pins = { a1 = "A1", a2 = "A2", b1 = "B", y = "ZN" } }
+nor2b = { cell = "gf180mcu_fd_sc_mcu7t5v0__nor2_1", pins = { a = "A1", b_n = "A2", y = "ZN" }, inverted_inputs = ["b_n"] }
+nand2b2 = { cell = "gf180mcu_fd_sc_mcu7t5v0__nand2_2", pins = { a_n = "A1", b = "A2", y = "ZN" }, inverted_inputs = ["a_n"] }
+nand2s = { cell = "gf180mcu_fd_sc_mcu7t5v0__nand2_2", pins = { a = "A1", b = "A2", y = "ZN" } }
+and2s = { cell = "gf180mcu_fd_sc_mcu7t5v0__and2_2", pins = { a = "A1", b = "A2", x = "Z" } }
+and3 = { cell = "gf180mcu_fd_sc_mcu7t5v0__and3_1", pins = { a = "A1", b = "A2", c = "A3", x = "Z" } }
+einv = { cell = "gf180mcu_fd_sc_mcu7t5v0__invz_2", pins = { a = "I", enable_n = "EN", z = "ZN" }, inverted_inputs = ["enable_n"], drive_f = 0.4813e-12, input_f = 0.005097e-12 }
+einv4 = { cell = "gf180mcu_fd_sc_mcu7t5v0__invz_4", pins = { a = "I", enable_n = "EN", z = "ZN" }, inverted_inputs = ["enable_n"], drive_f = 0.9614e-12, input_f = 0.004818e-12 }
+einv8 = { cell = "gf180mcu_fd_sc_mcu7t5v0__invz_8", pins = { a = "I", enable_n = "EN", z = "ZN" }, inverted_inputs = ["enable_n"], drive_f = 1.917e-12, input_f = 0.009408e-12 }
+delay1 = { cell = "gf180mcu_fd_sc_mcu7t5v0__dlya_1", pins = { a = "I", x = "Z" }, sim_delay_ps = 350 }
 
 # The three points the 5 V cell libraries are characterised at.
 [[corners]]
@@ -228,14 +257,16 @@ timing_view = true
 mos_lib = "libs.tech/ngspice/sm141064.ngspice"
 # Global switches and corner parameters, to be read before the corner library.
 include = ["libs.tech/ngspice/design.ngspice"]
-osdi_dir = ""
+osdi_dir = "libs.tech/ngspice/osdi"
 osdi = []
+native_osdi = ["bsim4.osdi"]
 
 [extract]
 tool = "magic"
 rcfile = "libs.tech/magic/gf180mcuD.magicrc"
 parasitics = "device geometry, node and coupling capacitance; no wire resistance"
 pull_up_model = "pfet_05v0"
+native_pull_up_model = "pfet_06v0"
 # This technology's extractor counts in units of 5 nm and would say so in a scale option.
 ext2spice = ["scale off"]
 
@@ -246,12 +277,13 @@ abstol = 1e-12
 vntol = 1e-6
 chgtol = 1e-17
 method = "trap"
-step_ps = 20.0
+step_ps = 50.0
 max_step_ps = 400.0
 input_slew_ps = 100.0
 output_load_ff = 10.0
 level_margin = 0.1
 regfile_period_ps = 32000.0
+sram_period_ps = 36000.0
 mismatch_samples = 0
 
 [checks]
@@ -266,3 +298,55 @@ lvs_match = "Congratulations! Netlists match."
 lvs_mismatch = "Netlists don't match"
 
 [checks.drc_decks]
+
+[bitcell_kit]
+gds = "libs.ref/gf180mcu_fd_ip_sram/gds/gf180mcu_fd_ip_sram__sram64x8m8wm1.gds"
+block = "rustsram_gf180_block"
+edge = "rustsram_gf180_edge"
+power = "rustsram_gf180_straps"
+power_blocks = 1
+block_rows = 2
+block_columns = 2
+block_pitch = [9000, 9000]
+row_pitch = 4500
+block_box = [-340, -2500, 9340, 7000]
+edge_width = 1700
+mirror_columns = false
+wordline_offsets = [1605]
+bitline_layer = "Metal2"
+bitlines = [
+    { column = 0, side = "true", x = 750 },
+    { column = 0, side = "complement", x = 2250 },
+    { column = 1, side = "true", x = 3750 },
+    { column = 1, side = "complement", x = 5250 },
+]
+bitline_end = -2500
+wordline_layer = "Metal3"
+wordline_end = -1450
+strap_layer = "Metal4"
+straps = [
+    { supply = "ground", x0 = 6000, x1 = 7140 },
+    { supply = "power", x0 = 7550, x1 = 8690 },
+]
+strap_span = [-2500, 7000]
+wordline_load_f = 4e-15
+bitline_load_f = 2e-15
+bitline_base_f = 10e-15
+cell_subckt = "rustsram_gf180_bitcell"
+edge_subckt = ""
+edge_netlist = ""
+cell_netlist = """
+.SUBCKT rustsram_gf180_bitcell BLC BLT WL VDD VSS
+Maccess_t BLT WL q VSS nfet_06v0 W=0.600u L=0.770u
+Maccess_c BLC WL qb VSS nfet_06v0 W=0.600u L=0.770u
+Mpull_t q qb VSS VSS nfet_06v0 W=0.950u L=0.600u
+Mpull_c qb q VSS VSS nfet_06v0 W=0.950u L=0.600u
+Mload_t q qb VDD VDD pfet_06v0 W=0.600u L=0.600u
+Mload_c qb q VDD VDD pfet_06v0 W=0.600u L=0.600u
+.ENDS rustsram_gf180_bitcell
+"""
+
+[bitcell_kit.assembly]
+kind = "gf180"
+pair = "018SRAM_cell1_2x_64x8m81"
+tap = "018SRAM_strap1_2x_64x8m81"

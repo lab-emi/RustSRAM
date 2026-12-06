@@ -423,7 +423,16 @@ pub fn kit_array(
         return kit_array_two(kit, name, rows, columns, power, ground, view);
     }
     let mut s = String::new();
-    writeln!(s, "* Bitcell array of {rows} x {columns} cells of the PDK kit (devices as in the PDK's memory netlists, Apache-2.0, IHP PDK Authors).").unwrap();
+    let continuous = kit.assembly.is_some();
+    if continuous {
+        writeln!(
+            s,
+            "* Bitcell array of {rows} x {columns} cells with continuous bitlines and word lines."
+        )
+        .unwrap();
+    } else {
+        writeln!(s, "* Bitcell array of {rows} x {columns} cells of the PDK kit (devices as in the PDK's memory netlists, Apache-2.0, IHP PDK Authors).").unwrap();
+    }
     match view {
         KitView::Lvs => {
             s.push_str(kit.cell_netlist.trim_start());
@@ -458,14 +467,14 @@ pub fn kit_array(
     port(&mut s, ground.to_string());
     s.push('\n');
     let bl = |kind: &str, c: u32, k: u32| {
-        if k == 0 {
+        if continuous || k == 0 {
             format!("{kind}_{c}")
         } else {
             format!("{}_{c}_{k}", kind.to_lowercase())
         }
     };
     let wl = |r: u32, k: u32| {
-        if k == 0 {
+        if continuous || k == 0 {
             format!("WL_{r}")
         } else {
             format!("wl_{r}_{k}")
@@ -475,15 +484,22 @@ pub fn kit_array(
         for r in 0..rows {
             let (bottom, top) = if r % 2 == 1 { (r + 1, r) } else { (r, r + 1) };
             let (left, right) = if c % 2 == 1 { (c + 1, c) } else { (c, c + 1) };
+            let pins = if continuous {
+                vec![bl("BLC", c, 0), bl("BLT", c, 0), wl(r, 0)]
+            } else {
+                vec![
+                    bl("BLC", c, bottom),
+                    bl("BLC", c, top),
+                    bl("BLT", c, bottom),
+                    bl("BLT", c, top),
+                    wl(r, left),
+                    wl(r, right),
+                ]
+            };
             writeln!(
                 s,
-                "Xbit_{r}_{c} {} {} {} {} {} {} {power} {ground} {}",
-                bl("BLC", c, bottom),
-                bl("BLC", c, top),
-                bl("BLT", c, bottom),
-                bl("BLT", c, top),
-                wl(r, left),
-                wl(r, right),
+                "Xbit_{r}_{c} {} {power} {ground} {}",
+                pins.join(" "),
                 kit.cell_subckt
             )
             .unwrap();
@@ -512,7 +528,7 @@ pub fn kit_array(
             }
         }
     }
-    for r in 0..rows {
+    for r in (0..rows).filter(|_| !continuous) {
         writeln!(
             s,
             "Xedge_l_{r} {} {power} {ground} {}",

@@ -76,6 +76,9 @@ pub struct RoutingLayer {
     pub name: String,
     /// Preferred direction.
     pub dir: Dir,
+    /// Use every nth track of the common grid, where a wider layer needs more pitch.
+    #[serde(default = "one")]
+    pub track_stride: u32,
     /// Wire width.
     pub width: Dbu,
     /// Minimum spacing between narrow shapes.
@@ -141,6 +144,18 @@ pub struct StdCells {
     pub power: String,
     /// Name of the ground pin of every cell.
     pub ground: String,
+    /// Metal carrying row supplies when they are above the signal pin layer.
+    #[serde(default)]
+    pub power_rail_layer: Option<String>,
+    /// Half width of an above-pin-layer row rail at the placement boundary.
+    #[serde(default)]
+    pub power_rail_half_width: Dbu,
+    /// Foundry mask that declares the imported cells as digital standard cells.
+    #[serde(default)]
+    pub digital_marker: Option<GdsLayer>,
+    /// Form a constant zero with the high tie cell and an inverter.
+    #[serde(default)]
+    pub invert_tie_high: bool,
     /// LEF with the cell abstracts, relative to the PDK root.
     pub lef: String,
     /// GDS with the cell layouts, relative to the PDK root.
@@ -202,6 +217,12 @@ pub struct CellRole {
     /// (`low` or `high`): the test enable of a clock gate, for example.
     #[serde(default)]
     pub tied: BTreeMap<String, String>,
+    /// Logical inputs that need an inverter before reaching this cell.
+    #[serde(default)]
+    pub inverted_inputs: Vec<String>,
+    /// Physical output pins that the role leaves open.
+    #[serde(default)]
+    pub unused_outputs: Vec<String>,
 }
 
 impl Models {
@@ -295,6 +316,9 @@ pub struct Models {
     pub osdi_dir: String,
     /// OSDI files the MOS models need.
     pub osdi: Vec<String>,
+    /// OSDI modules for the native simulator when its referee has built-in models.
+    #[serde(default)]
+    pub native_osdi: Option<Vec<String>>,
     /// Files to include before the corner library, relative to the PDK root.
     #[serde(default)]
     pub include: Vec<String>,
@@ -312,6 +336,9 @@ pub struct Extract {
     pub parasitics: String,
     /// Device name of the pull-up transistor of logic gates in the extracted netlist.
     pub pull_up_model: String,
+    /// Pull-up model name used by RustRCX if it differs from the referee's name.
+    #[serde(default)]
+    pub native_pull_up_model: Option<String>,
     /// Further `ext2spice` settings of the extractor, each the words after the command
     /// (`scale off` for a technology whose extractor would write lengths in internal
     /// units with a scale option, which the netlist reader refuses).
@@ -614,6 +641,9 @@ pub struct KitStrap {
 pub struct BitcellKit {
     /// GDS file that holds the kit cells, relative to the PDK root. It must be pinned.
     pub gds: String,
+    /// Instructions for assembling library bitcells and taps into a routing block.
+    #[serde(default)]
+    pub assembly: Option<KitAssembly>,
     /// The block of bitcells with its well taps.
     pub block: String,
     /// The cell that ends the word lines of a block on the left; mirrored on the right.
@@ -635,7 +665,7 @@ pub struct BitcellKit {
     /// Width of the edge cell beyond the first and the last block.
     pub edge_width: Dbu,
     /// Ports of a cell: 1, or 2 for a dual-port cell.
-    #[serde(default = "one_port")]
+    #[serde(default = "one")]
     pub ports: u32,
     /// Offset of the word line of each port from the centre of its row, in a row that is
     /// not mirrored; a mirrored (odd) row has the negative. Empty: one word line through
@@ -684,7 +714,22 @@ pub struct BitcellKit {
     pub edge_subckt: String,
 }
 
-fn one_port() -> u32 {
+/// Published primitive cells used to assemble a bitcell block.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum KitAssembly {
+    /// The mirrored pair of GF180 high-voltage SRAM bitcells and its well-tap column.
+    Gf180 {
+        /// Two-row cell from the SRAM library.
+        pair: String,
+        /// Two-row tap from the same library.
+        tap: String,
+    },
+    /// A six-transistor cell drawn from SKY130A's 1.8 V device geometry.
+    Sky130,
+}
+
+fn one() -> u32 {
     1
 }
 
@@ -1031,8 +1076,8 @@ impl Tech {
     pub fn builtin(name: &str) -> Option<&'static str> {
         match name {
             "ihp-sg13g2" => Some(include_str!("../../../tech/ihp-sg13g2.toml")),
-            // A draft: see the head of the file for what has been checked with it.
             "gf180mcu-7t5v0" => Some(include_str!("../../../tech/gf180mcu-7t5v0.toml")),
+            "sky130hd" => Some(include_str!("../../../tech/sky130hd.toml")),
             _ => None,
         }
     }
@@ -1045,6 +1090,9 @@ impl Tech {
         for layer in &self.routing {
             if !self.layers.contains_key(&layer.name) {
                 return bad(format!("routing layer {} has no layer entry", layer.name));
+            }
+            if layer.track_stride == 0 || layer.track_stride > 16 || layer.min_area < 0 {
+                return bad(format!("{}: invalid track stride or area", layer.name));
             }
             for (what, v) in [("width", layer.width), ("space", layer.space)] {
                 if v <= 0 || v % self.manufacturing_grid != 0 {
@@ -1183,7 +1231,7 @@ mod tests {
     }
 
     #[test]
-    fn the_gf180mcu_draft_loads() {
+    fn the_gf180mcu_binding_loads() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tech/gf180mcu-7t5v0.toml");
         let tech = Tech::load(&path).unwrap();
         // The grid is the placement site, and the layers above the pin layer run
@@ -1208,11 +1256,33 @@ mod tests {
         assert_eq!(tech.stdcells.supply_of("I"), None);
         assert_eq!(tech.role("icg").unwrap().tied["TE"], "low");
         assert_eq!(tech.stdcells.tap.as_ref().unwrap().sites, 2);
-        assert!(tech.bitcell_kit.is_none());
+        let kit = tech.bitcell_kit.as_ref().unwrap();
+        assert!(matches!(kit.assembly, Some(KitAssembly::Gf180 { .. })));
+        assert_eq!(kit.geometry(16, 32).unwrap().wordlines.len(), 16);
         // The description of SG13G2 has none of these.
         let ihp = Tech::load(&description()).unwrap();
         assert!(ihp.stdcells.tied.is_empty() && ihp.stdcells.tap.is_none());
         assert_eq!(ihp.stdcells.supply_of("VDD"), Some("VDD"));
+    }
+
+    #[test]
+    fn the_sky130hd_binding_loads() {
+        let tech = Tech::parse(Tech::builtin("sky130hd").unwrap(), Path::new("sky130hd")).unwrap();
+        assert_eq!((tech.dbu_per_um, tech.manufacturing_grid), (1000, 5));
+        assert_eq!(
+            (tech.stdcells.site_width, tech.stdcells.row_height),
+            (460, 2720)
+        );
+        assert_eq!(
+            tech.routing
+                .iter()
+                .map(|l| l.name.as_str())
+                .collect::<Vec<_>>(),
+            ["li1", "met1", "met2", "met3", "met4", "met5"]
+        );
+        let kit = tech.bitcell_kit.as_ref().unwrap();
+        assert!(matches!(kit.assembly, Some(KitAssembly::Sky130)));
+        assert_eq!(kit.geometry(16, 32).unwrap().bitlines.len(), 32);
     }
 
     #[test]

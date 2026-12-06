@@ -36,6 +36,7 @@ use rustsram_verify::circuit::{self, Point, Prepared, Timeline, Vectors};
 use rustsram_verify::extract::PostLayout;
 use rustsram_verify::raw::Waveforms;
 use rustsram_verify::reduce;
+use rustsram_verify::simulator;
 use rustsram_verify::tools::{self, Limits};
 use rustsram_views::verilog;
 
@@ -425,7 +426,12 @@ pub fn clock_nets(design: &Design, tech: &Tech, prefixes: &[String]) -> ClockNet
             }
         }
     };
-    role_net("dffn", "clk", &mut out.flops);
+    let flop = if tech.stdcells.roles.contains_key("dffn") {
+        "dffn"
+    } else {
+        "dff"
+    };
+    role_net(flop, "clk", &mut out.flops);
     role_net("latch", "gate", &mut out.latches);
     for p in prefixes {
         let name = format!("n_{}pre", p.to_lowercase());
@@ -550,18 +556,9 @@ pub fn run(
         None,
     )?;
     fs::write(dir.join("tb.spice"), text).map_err(|e| e.to_string())?;
-    let _ = fs::remove_file(dir.join("tb.raw"));
     let log = dir.join("tb.log");
-    let ran = tools::run(
-        &tech.simulation.tool,
-        &["-b".into(), "tb.spice".into()],
-        dir,
-        &log,
-        limits,
-    )
-    .map_err(|e| e.to_string())?;
-    let w =
-        Waveforms::read(&dir.join("tb.raw")).map_err(|e| format!("{e}; see {}", log.display()))?;
+    let (w, ran) = simulator::transient(tech, pdk_root, dir, "tb.spice", "tb.raw", &log, limits)
+        .map_err(|e| e.to_string())?;
     let vdd = corner.vdd;
     let watched: Vec<String> = observe.iter().filter(|n| present(n)).cloned().collect();
     let outcome = circuit::judge(
@@ -674,8 +671,7 @@ pub fn run(
     let clock = w
         .index(&format!("v({clock_node})"))
         .ok_or("the clock is not in the waveforms")?;
-    let internal =
-        |net: &String| -> Option<usize> { w.index(&format!("v(xdut.{})", post.internal(net)?)) };
+    let internal = |net: &String| w.index(&circuit::probe_voltage(post, tech, net)?);
     let half = vdd / 2.0;
     let spread = |slot: &mut Option<(f64, f64)>, t: f64| {
         *slot = Some(match *slot {
@@ -877,12 +873,16 @@ pub fn bitcell_leakage(
     )
     .unwrap();
     s.push_str(&tech.models.deck_lines(pdk_root, &corner.mos_section));
-    writeln!(
-        s,
-        ".option temp={} tnom=27 gmin=1e-15 abstol=1e-15",
-        corner.temp_c
-    )
-    .unwrap();
+    if simulator::is_native(tech) {
+        writeln!(s, ".temp {}", corner.temp_c).unwrap();
+    } else {
+        writeln!(
+            s,
+            ".option temp={} tnom=27 gmin=1e-15 abstol=1e-15",
+            corner.temp_c
+        )
+        .unwrap();
+    }
     // The cell of the kit as the simulator reads it: transistors as device subcircuits,
     // marker resistors as plain resistors.
     for line in kit.cell_netlist.trim().lines() {
@@ -913,23 +913,25 @@ pub fn bitcell_leakage(
     let connect = |cell: &str| -> Result<String, String> {
         let mut nodes = Vec::with_capacity(pins.len());
         for (k, pin) in pins.iter().enumerate() {
-            nodes.push(if pin.contains("BLT") && pin.ends_with("BOT") {
-                "blt".to_string()
-            } else if pin.contains("BLC") && pin.ends_with("BOT") {
-                "blc".to_string()
-            } else if pin.contains("BL") {
-                format!("{cell}_far_{k}")
-            } else if pin.contains("WL") {
-                "0".to_string()
-            } else if *pin == tech.stdcells.power.to_ascii_uppercase() {
-                "vdd".to_string()
-            } else if *pin == tech.stdcells.ground.to_ascii_uppercase() {
-                "0".to_string()
-            } else {
-                return Err(format!(
-                    "bitcell pin {pin}: neither a bitline, a word line nor a supply"
-                ));
-            });
+            nodes.push(
+                if pin == "BLT" || (pin.contains("BLT") && pin.ends_with("BOT")) {
+                    "blt".to_string()
+                } else if pin == "BLC" || (pin.contains("BLC") && pin.ends_with("BOT")) {
+                    "blc".to_string()
+                } else if pin.contains("BL") {
+                    format!("{cell}_far_{k}")
+                } else if pin.contains("WL") {
+                    "0".to_string()
+                } else if *pin == tech.stdcells.power.to_ascii_uppercase() {
+                    "vdd".to_string()
+                } else if *pin == tech.stdcells.ground.to_ascii_uppercase() {
+                    "0".to_string()
+                } else {
+                    return Err(format!(
+                        "bitcell pin {pin}: neither a bitline, a word line nor a supply"
+                    ));
+                },
+            );
         }
         Ok(nodes.join(" "))
     };
@@ -942,14 +944,82 @@ pub fn bitcell_leakage(
         writeln!(s, "{cell} {} {}", connect(cell)?, kit.cell_subckt).unwrap();
         writeln!(s, ".nodeset v({cell}.{high})={vdd} v({cell}.{low})=0").unwrap();
     }
+    if simulator::is_native(tech) {
+        let mut op_deck = s.clone();
+        writeln!(op_deck, ".op\n.end").unwrap();
+        let deck = "bitcell.spice";
+        let log = dir.join("bitcell.log");
+        fs::write(dir.join(deck), &op_deck).map_err(|e| e.to_string())?;
+        let op = simulator::operating_point(tech, pdk_root, dir, deck, &log, Limits::DECK)
+            .map_err(|e| e.to_string())?;
+        let op_value = |name: &str| op.value(name).map_err(|e| e.to_string());
+        let op_held = [("xa", &first, &second), ("xb", &second, &first)]
+            .into_iter()
+            .try_fold(true, |ok, (cell, high, low)| -> Result<bool, String> {
+                Ok(ok
+                    && (op_value(&format!("v({cell}.{high})"))? - vdd).abs()
+                        <= STORED_LEVEL_TOLERANCE * vdd
+                    && op_value(&format!("v({cell}.{low})"))?.abs() <= STORED_LEVEL_TOLERANCE * vdd)
+            })?;
+        let current = if op_held {
+            -(op_value("i(vdd)")? + op_value("i(vblt)")? + op_value("i(vblc)")?) / 2.0
+        } else {
+            // Symmetric bitcells can settle to the metastable midpoint in unguided DC .op;
+            // hold the rails with .ic at t=0 and settle in a 20 ns transient to DC steady state.
+            let mut tran_deck = s.replace(".nodeset ", ".ic ");
+            writeln!(
+                tran_deck,
+                ".save v(xa.{first}) v(xa.{second}) v(xb.{first}) v(xb.{second}) i(vdd) i(vblt) i(vblc)\n\
+                 .tran 100p 20n\n\
+                 .end"
+            )
+            .unwrap();
+            let tdeck = "bitcell_tran.spice";
+            let tlog = dir.join("bitcell_tran.log");
+            fs::write(dir.join(tdeck), &tran_deck).map_err(|e| e.to_string())?;
+            let (waves, _) = simulator::transient(
+                tech,
+                pdk_root,
+                dir,
+                tdeck,
+                "bitcell_tran.raw",
+                &tlog,
+                Limits::DECK,
+            )
+            .map_err(|e| e.to_string())?;
+            let final_val = |name: &str| -> Result<f64, String> {
+                let idx = waves
+                    .index(name)
+                    .ok_or_else(|| format!("missing {name} in {}", tlog.display()))?;
+                waves.data[idx]
+                    .last()
+                    .copied()
+                    .ok_or_else(|| format!("empty {name} in {}", tlog.display()))
+            };
+            for (cell, high, low) in [("xa", &first, &second), ("xb", &second, &first)] {
+                if (final_val(&format!("v({cell}.{high})"))? - vdd).abs()
+                    > STORED_LEVEL_TOLERANCE * vdd
+                    || final_val(&format!("v({cell}.{low})"))?.abs() > STORED_LEVEL_TOLERANCE * vdd
+                {
+                    return Err(format!(
+                        "{cell} did not hold its stored state; see {}",
+                        tlog.display()
+                    ));
+                }
+            }
+            -(final_val("i(vdd)")? + final_val("i(vblt)")? + final_val("i(vblc)")?) / 2.0
+        };
+        if !(current.is_finite() && current > 0.0) {
+            return Err(format!(
+                "bitcell leakage current {current} A at {}",
+                corner.name
+            ));
+        }
+        return Ok(current * vdd);
+    }
     writeln!(s, ".control").unwrap();
-    for osdi in &tech.models.osdi {
-        writeln!(
-            s,
-            "pre_osdi {}",
-            pdk_root.join(&tech.models.osdi_dir).join(osdi).display()
-        )
-        .unwrap();
+    for osdi in simulator::stage_osdi(tech, pdk_root, dir).map_err(|e| e.to_string())? {
+        writeln!(s, "pre_osdi {osdi}").unwrap();
     }
     writeln!(s, "op\nlet leak = -(i(vdd) + i(vblt) + i(vblc)) / 2").unwrap();
     writeln!(
@@ -970,7 +1040,7 @@ pub fn bitcell_leakage(
     // 2026-11-19).
     tools::run(
         &tech.simulation.tool,
-        &["-b".into(), "bitcell.spice".into()],
+        &["-n".into(), "-b".into(), "bitcell.spice".into()],
         dir,
         &log,
         Limits::DECK,
@@ -1047,12 +1117,16 @@ pub fn drawn_leakage(
     )
     .unwrap();
     s.push_str(&tech.models.deck_lines(pdk_root, &corner.mos_section));
-    writeln!(
-        s,
-        ".option temp={} tnom=27 gmin=1e-15 abstol={ABSTOL_A:e}",
-        corner.temp_c
-    )
-    .unwrap();
+    if simulator::is_native(tech) {
+        writeln!(s, ".temp {}", corner.temp_c).unwrap();
+    } else {
+        writeln!(
+            s,
+            ".option temp={} tnom=27 gmin=1e-15 abstol={ABSTOL_A:e}",
+            corner.temp_c
+        )
+        .unwrap();
+    }
     s.push_str(&cell.spice());
     writeln!(s, "vdd vdd 0 {vdd}").unwrap();
     let mut nodes = Vec::with_capacity(ports.len());
@@ -1078,45 +1152,52 @@ pub fn drawn_leakage(
         nodes.push(node);
     }
     writeln!(s, "x1 {} {name}", nodes.join(" ")).unwrap();
-    writeln!(s, ".control").unwrap();
-    for osdi in &tech.models.osdi {
+    let deck = format!("{name}.spice");
+    let log = dir.join(format!("{name}.log"));
+    let current = if simulator::is_native(tech) {
+        writeln!(s, ".op\n.end").unwrap();
+        fs::write(dir.join(&deck), s).map_err(|e| e.to_string())?;
+        let op = simulator::operating_point(tech, pdk_root, dir, &deck, &log, Limits::DECK)
+            .map_err(|e| e.to_string())?;
+        let mut current = 0.0;
+        for source in &sources {
+            current -= op
+                .value(&format!("i({source})"))
+                .map_err(|e| e.to_string())?;
+        }
+        current
+    } else {
+        writeln!(s, ".control").unwrap();
+        for osdi in simulator::stage_osdi(tech, pdk_root, dir).map_err(|e| e.to_string())? {
+            writeln!(s, "pre_osdi {osdi}").unwrap();
+        }
+        let sum: Vec<String> = sources.iter().map(|v| format!("i({v})")).collect();
         writeln!(
             s,
-            "pre_osdi {}",
-            pdk_root.join(&tech.models.osdi_dir).join(osdi).display()
+            "op\nlet leak = -({})\nprint leak\nquit\n.endc\n.end",
+            sum.join(" + ")
         )
         .unwrap();
-    }
-    let sum: Vec<String> = sources.iter().map(|v| format!("i({v})")).collect();
-    writeln!(
-        s,
-        "op\nlet leak = -({})\nprint leak\nquit\n.endc\n.end",
-        sum.join(" + ")
-    )
-    .unwrap();
-    let deck = format!("{name}.spice");
-    fs::write(dir.join(&deck), s).map_err(|e| e.to_string())?;
-    let log = dir.join(format!("{name}.log"));
-    // As the bitcell's: a tiny deck that may wait for a host.
-    tools::run(
-        &tech.simulation.tool,
-        &["-b".into(), deck],
-        dir,
-        &log,
-        Limits::DECK,
-    )
-    .map_err(|e| e.to_string())?;
-    let text = fs::read_to_string(&log).map_err(|e| e.to_string())?;
-    let current = text
-        .lines()
-        .find_map(|l| {
-            let mut parts = l.split_whitespace();
-            match (parts.next(), parts.next(), parts.next()) {
-                (Some("leak"), Some("="), Some(v)) => v.parse::<f64>().ok(),
-                _ => None,
-            }
-        })
-        .ok_or_else(|| format!("no value of leak in {}", log.display()))?;
+        fs::write(dir.join(&deck), s).map_err(|e| e.to_string())?;
+        tools::run(
+            &tech.simulation.tool,
+            &["-n".into(), "-b".into(), deck],
+            dir,
+            &log,
+            Limits::DECK,
+        )
+        .map_err(|e| e.to_string())?;
+        let text = fs::read_to_string(&log).map_err(|e| e.to_string())?;
+        text.lines()
+            .find_map(|l| {
+                let mut parts = l.split_whitespace();
+                match (parts.next(), parts.next(), parts.next()) {
+                    (Some("leak"), Some("="), Some(v)) => v.parse::<f64>().ok(),
+                    _ => None,
+                }
+            })
+            .ok_or_else(|| format!("no value of leak in {}", log.display()))?
+    };
     // A cell that conducts more than a microampere at rest is not leaking: a pin level is
     // wrong, or the cell is. Below the simulator's absolute tolerance (1e-15 A) the
     // current is zero: a cell whose every terminal sits at the supply when idle (`rs_rm`)
@@ -1297,18 +1378,17 @@ fn passes_at(
         None,
     )?;
     fs::write(dir.join("tb.spice"), text).map_err(|e| e.to_string())?;
-    let _ = fs::remove_file(dir.join("tb.raw"));
     let log = dir.join("tb.log");
-    tools::run(
-        &tech.simulation.tool,
-        &["-b".into(), "tb.spice".into()],
+    let (w, _) = simulator::transient(
+        tech,
+        inputs.pdk_root,
         dir,
+        "tb.spice",
+        "tb.raw",
         &log,
         inputs.limits,
     )
     .map_err(|e| e.to_string())?;
-    let w =
-        Waveforms::read(&dir.join("tb.raw")).map_err(|e| format!("{e}; see {}", log.display()))?;
     let outcome = circuit::judge(
         &w,
         post,
@@ -2012,6 +2092,10 @@ fn characterise_port(
             }
         }
     }
+    let is_physical_only = |cell: &str| {
+        tech.stdcells.fillers.iter().any(|(_, name)| name == cell)
+            || tech.stdcells.tap.as_ref().is_some_and(|t| t.cell == cell)
+    };
     let mut leakage = 0.0;
     let mut drawn_cells = 0usize;
     for (cell, count) in inputs.cell_counts {
@@ -2020,7 +2104,11 @@ fn characterise_port(
                 drawn_cells += *count;
                 drawn_leakage(tech, inputs.pdk_root, corner, drawn, &dir.join("drawn"))?
             }
-            None => lib.cell_leakage_w(cell).map_err(|e| e.to_string())?,
+            None => match lib.cell_leakage_w(cell) {
+                Ok(w) => w,
+                Err(_) if is_physical_only(cell) => 0.0,
+                Err(e) => return Err(e.to_string()),
+            },
         };
         leakage += each * *count as f64;
     }

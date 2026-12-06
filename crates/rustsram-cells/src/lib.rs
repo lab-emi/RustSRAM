@@ -10,6 +10,7 @@
 pub mod draw;
 pub mod drawn;
 pub mod gds;
+mod kit;
 pub mod layout;
 pub mod lef;
 pub mod periphery;
@@ -114,7 +115,7 @@ impl LeafLibrary {
     pub fn load_stdcells(tech: &Tech, pdk_root: &Path) -> Result<Self, CellError> {
         let gds_path = pdk_root.join(&tech.stdcells.gds);
         let lef_path = pdk_root.join(&tech.stdcells.lef);
-        let (layout, units) =
+        let (mut layout, units) =
             gds::read_file(&gds_path, GDS_BUDGET).map_err(|source| CellError::Gds {
                 path: gds_path.display().to_string(),
                 source,
@@ -154,6 +155,9 @@ impl LeafLibrary {
             let Some(id) = layout.id(&name) else {
                 continue; // an abstract without layout cannot be placed; `get` reports it
             };
+            if tech.name == "gf180mcu-7t5v0" {
+                kit::gf180_contact_ends(tech, layout.cell_mut(id));
+            }
             let mut metal = BTreeMap::new();
             for layer in &tech.routing {
                 let rects = layout
@@ -166,6 +170,11 @@ impl LeafLibrary {
                     continue;
                 }
                 metal.insert(layer.name.clone(), assign_pins(&rects, &lef, &layer.name));
+            }
+            if let Some(marker) = tech.stdcells.digital_marker {
+                layout
+                    .cell_mut(id)
+                    .rect(marker, Rect::new(0, 0, lef.width, lef.height));
             }
             cells.insert(
                 name.clone(),
@@ -327,12 +336,22 @@ impl KitLibrary {
     pub fn load_for(tech: &Tech, pdk_root: &Path, ports: u32) -> Result<Self, CellError> {
         let kit = kit_of(tech, ports)?;
         let path = pdk_root.join(&kit.gds);
-        let (layout, units) =
-            gds::read_file(&path, GDS_BUDGET).map_err(|source| CellError::Gds {
-                path: path.display().to_string(),
-                source,
-            })?;
         let expected = 1e-6 / tech.dbu_per_um as f64;
+        let (mut layout, units) =
+            if matches!(kit.assembly, Some(rustsram_tech::KitAssembly::Sky130)) {
+                (
+                    Library::new(&kit.block),
+                    gds::Units {
+                        user_per_dbu: 1.0 / tech.dbu_per_um as f64,
+                        meters_per_dbu: expected,
+                    },
+                )
+            } else {
+                gds::read_file(&path, GDS_BUDGET).map_err(|source| CellError::Gds {
+                    path: path.display().to_string(),
+                    source,
+                })?
+            };
         if (units.meters_per_dbu - expected).abs() > expected * 1e-9 {
             return Err(CellError::Cell {
                 cell: String::new(),
@@ -341,6 +360,9 @@ impl KitLibrary {
                     units.meters_per_dbu
                 ),
             });
+        }
+        if let Some(assembly) = &kit.assembly {
+            crate::kit::assemble(tech, kit, &mut layout, assembly)?;
         }
         for name in [&kit.block, &kit.edge, &kit.power] {
             if layout.id(name).is_none() {

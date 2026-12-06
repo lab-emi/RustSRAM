@@ -392,7 +392,12 @@ pub fn rs_pm(p: &Painter, tech: &Tech) -> Result<PeripheryCell, DrawError> {
         // precharge to the supply while PCHB is low\n\
         bufif0 (strong1, highz0) p0 (BLT, 1'b1, PCHB);\n\
         bufif0 (strong1, highz0) p1 (BLC, 1'b1, PCHB);\n\
-        tranif1 w0 (BLT, DW, WSEL);\n  tranif1 w1 (BLC, DWB, WSEL);\nendmodule\n"
+        `ifdef RUSTSRAM_DIRECTIONAL_SWITCHES\n\
+        // The write drivers drive the bitlines through the selected switches.\n\
+        bufif1 w0 (BLT, DW, WSEL);\n  bufif1 w1 (BLC, DWB, WSEL);\n\
+        `else\n\
+        tranif1 w0 (BLT, DW, WSEL);\n  tranif1 w1 (BLC, DWB, WSEL);\n\
+        `endif\nendmodule\n"
         .to_string();
     Ok(finish(
         p,
@@ -464,7 +469,12 @@ pub fn rs_rm(p: &Painter, tech: &Tech) -> Result<PeripheryCell, DrawError> {
     let devices = [a.devices, b.devices].concat();
     let verilog = "module rs_rm (BLT, BLC, RSELB, DL, DLB);\n\
         inout BLT, BLC, DL, DLB;\n  input RSELB;\n\
-        tranif0 r0 (BLT, DL, RSELB);\n  tranif0 r1 (BLC, DLB, RSELB);\nendmodule\n"
+        `ifdef RUSTSRAM_DIRECTIONAL_SWITCHES\n\
+        // The selected bitlines drive the sense amplifier through the read switches.\n\
+        bufif0 r0 (DL, BLT, RSELB);\n  bufif0 r1 (DLB, BLC, RSELB);\n\
+        `else\n\
+        tranif0 r0 (BLT, DL, RSELB);\n  tranif0 r1 (BLC, DLB, RSELB);\n\
+        `endif\nendmodule\n"
         .to_string();
     Ok(finish(
         p,
@@ -697,13 +707,13 @@ pub fn rs_sa(p: &Painter, tech: &Tech) -> Result<PeripheryCell, DrawError> {
     // first decides; the data is the collision's, which the behavioural model leaves
     // unknown.
     let verilog = "module rs_sa (DL, DLB, SAE, QO, QBO);\n\
-        input DL, DLB, SAE;\n  output QO, QBO;\n  reg q, qb;\n  realtime t_dl, t_dlb;\n\
+        input DL, DLB, SAE;\n  output QO, QBO;\n  reg q, qb;\n  time t_dl, t_dlb;\n\
         // Until the sense enable the latch follows the precharged data lines (high); on its\n\
         // rising edge it resolves to the data line that fell, the first of two that did.\n\
         // The outputs are its inverses.\n\
         initial begin q = 1'b1; qb = 1'b1; t_dl = 0; t_dlb = 0; end\n\
-        always @(negedge DL) t_dl = $realtime;\n\
-        always @(negedge DLB) t_dlb = $realtime;\n\
+        always @(negedge DL) t_dl = $time;\n\
+        always @(negedge DLB) t_dlb = $time;\n\
         always @(posedge SAE) begin\n\
           if (DL === 1'b0 && DLB !== 1'b0) begin q = 1'b0; qb = 1'b1; end\n\
           else if (DLB === 1'b0 && DL !== 1'b0) begin q = 1'b1; qb = 1'b0; end\n\

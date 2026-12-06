@@ -10,8 +10,8 @@ boundary_layer = [189, 4]
 
 [pdk]
 source = "https://github.com/IHP-GmbH/IHP-Open-PDK"
-version = "v0.3.0"
-revision = "5cccb161f7492697cfa52eb14dc03beb00bdca9e"
+version = "cc9afba (open PDK)"
+revision = "cc9afba57e0ec1b5ba77e6bbb638ba9dbe5866b8"
 # Compiled device models: built on each host by the PDK's openvaf-compile-va.sh from the
 # Verilog-A sources pinned below. Their bytes depend on the compiler and the machine, so
 # they are hashed into every manifest but not compared with a pin.
@@ -26,48 +26,48 @@ built = [
 "libs.ref/sg13g2_sram/gds/RM_IHPSG13_1P_64x64_c2_bm_bist.gds" = "5c572cd0e1e62c5364c9d9f8e7e906df2ff5b8267f1c2b7d04fdfa4a450c7607"
 "libs.ref/sg13g2_sram/gds/RM_IHPSG13_2P_64x32_c2.gds" = "9d1b75300647652a5bb42949d5bd6b14f0ec79916ee88c6b3fa3f4566c8eb87f"
 "libs.ref/sg13g2_stdcell/lef/sg13g2_stdcell.lef" = "c9bbc02d0c2cba3b15cd89a208750d25de882f02a2927ae78ba6422109fb01d0"
-"libs.ref/sg13g2_stdcell/lef/sg13g2_tech.lef" = "a12fecdead5721dc3bd14fb75bd0915c61afba064e38af8c7b69d59d9da05080"
-"libs.ref/sg13g2_stdcell/gds/sg13g2_stdcell.gds" = "6ee92931ad70eeb8f79ca89fe0d4f38892d9e7e14d1a1b21bfb7118e55bf232f"
+"libs.ref/sg13g2_stdcell/lef/sg13g2_tech.lef" = "fb6f0aa5647efc822ad6551a11b57002a278d7d3f98ac20a12cb9f7a65e81d2d"
+"libs.ref/sg13g2_stdcell/gds/sg13g2_stdcell.gds" = "ab9f2802c78935d4463093c24860f9d3f244057a839179fb19fc0243a18cf3f4"
 "libs.ref/sg13g2_stdcell/cdl/sg13g2_stdcell.cdl" = "6f629dc6b0d21df83fba7deb462a11217dd4b0737e99cd18a0a05ab876667c9a"
 "libs.ref/sg13g2_stdcell/spice/sg13g2_stdcell.spice" = "e9d9d5f58f118326588323dbb7a0c669ddfc19af700d838d0772e0e31f0841ac"
 # The timing libraries of the cells: characterisation reads constraints, delays and leakage.
 "libs.ref/sg13g2_stdcell/lib/sg13g2_stdcell_slow_1p08V_125C.lib" = "1ac6a0301184b3a8aa1a4a01910967f624c8e869517777f529985f11f04588c3"
 "libs.ref/sg13g2_stdcell/lib/sg13g2_stdcell_typ_1p20V_25C.lib" = "7677a8918689f452e80405ad16a83e744709342574f2aedcc507c2758986b396"
 "libs.ref/sg13g2_stdcell/lib/sg13g2_stdcell_fast_1p32V_m40C.lib" = "f191a3132d0f2f59ca2721884cdb1d8360c8fbf3e0012056af62583dd69ae701"
-"libs.ref/sg13g2_stdcell/verilog/sg13g2_stdcell.v" = "9c91c5311e0b10525b2e02bfd30910927d821c0928aff45cb7f34f3a6a3280f8"
+"libs.ref/sg13g2_stdcell/verilog/sg13g2_stdcell.v" = "ec69a3e404d24fad3fb27e6acd847b6a627c1af9af9522847dc8377a1563d5c8"
 "libs.ref/sg13g2_stdcell/verilog/sg13g2_udp.v" = "5491a3edf7468792b5222e7abe057e0583a407c01b2086d4fd44a55b6cf88055"
-"libs.tech/klayout/tech/drc/ihp-sg13g2.drc" = "0620b737538af7c86dfb7c6ca0ba3a38f8410b0d51412978ca977ea3df3fb693"
-"libs.tech/klayout/tech/drc/rule_decks/density.drc" = "ef143b293fbbb1722f590d59cd3d942fec5bde6ae216e8a8224d46b87010f8dd"
-"libs.tech/klayout/tech/drc/rule_decks/antenna.drc" = "95f158afbdcfe1537488964d0545b7450a0c0d28a627cfb57f76e4628e7671f0"
-"libs.tech/klayout/tech/drc/rule_decks/sg13g2_maximal.drc" = "9516612355c2d96aaffd15281727816b52cda43beffbcc54df42488aaac812db"
+"libs.tech/klayout/tech/drc/ihp-sg13g2.drc" = "fe5dfdb174f1e7b70f46ef366831c3a7d2ef44bc90981f13a430d78c55426dd3"
+"libs.tech/klayout/tech/drc/rule_decks/density.drc" = "cc2f1457cbc6334f8ec726466d470fc7d0bbcf77836510e53b26ea19b401a1ac"
+"libs.tech/klayout/tech/drc/rule_decks/antenna.drc" = "e3e925d918d2d4e2067751326122fd1a9be9bc3cb4fa10a8aca2fc9349975362"
+"libs.tech/klayout/tech/drc/rule_decks/sg13g2_maximal.drc" = "1096699369f122a1ec04a6c59233c287134411c1aa081ddff5d668375b42a56d"
 "libs.tech/klayout/tech/drc/rule_decks/sg13g2_tech_default.json" = "07930b016cdffe14c2cb82b47fbec193643347607db6d44aa1abfdece056cd2f"
-"libs.tech/klayout/python/sg13g2_pycell_lib/sg13g2_tech_mod.json" = "cfb576915468d94d01dc26b6f3dded18ffa004e8c978777141d3866661e33c8f"
-"libs.tech/klayout/tech/lvs/sg13g2.lvs" = "e01bcb1ec5858e8069bade8f7fd7ec28c1026fc2fd0590e8f611d3398a5bbbd7"
-"libs.tech/magic/ihp-sg13g2.magicrc" = "e6bed4232a25ade95505db29201d7b053ab98e7e2cab5801dd8f60652d5de819"
-"libs.tech/magic/ihp-sg13g2.tech" = "13c82e848a6c78dee1e5bb818c9b19d94a817ae41d864cce1f3bc84b84ce41a7"
-"libs.tech/magic/ihp-sg13g2-extract.tech" = "9f6ffa0c4dfa44b2422d7829b429f524a965709e89c0c3eede0ac52919fd3bda"
-"libs.tech/magic/ihp-sg13g2-cifin.tech" = "03146403869d0efa6ef04507ab7778df70844344714903f915559e79c21eab29"
+"libs.tech/klayout/python/sg13g2_pycell_lib/sg13g2_tech_mod.json" = "66351b861f2e1dc3616f7da4622449329fc0fb847acf1d13b51e2d2cff9ca994"
+"libs.tech/klayout/tech/lvs/sg13g2.lvs" = "ca2889c02ed828d69ef1df0ef23bbd08b427346d77838e4d1228f4073853c2ff"
+"libs.tech/magic/ihp-sg13g2.magicrc" = "343ab697e44c477ebe6f6b1111a6eb75f264d1e9e50b739c92ef6267f629dde9"
+"libs.tech/magic/ihp-sg13g2.tech" = "0a0e1666da3fa38d7faefe340576102ddc558727a3f6f7f666e92f50a1dc568d"
+"libs.tech/magic/ihp-sg13g2-extract.tech" = "67fabbbece2beb65baf3fc8e6eb8b55668f14d23b83decc60f49d06df8e1896c"
+"libs.tech/magic/ihp-sg13g2-cifin.tech" = "63674b844c075122ad4a21c43c71f8620bf2265423c754ddd6e1967364e21df3"
 # The sources of the compiled MOS model (psp103.osdi is built from them on each host).
-"libs.tech/verilog-a/psp103/psp103.va" = "127be82891919323e60eec7ae02b0c034b396800884e8daf5561c9d3588684ba"
-"libs.tech/verilog-a/psp103/Common103_macrodefs.include" = "6e5d3ddee77dfee0c8229e88cce579988ed39246c366ce3ee73631bd5d90bdd1"
-"libs.tech/verilog-a/psp103/JUNCAP200_InitModel.include" = "19f597782a20b62e273cb0aeb17f5a983205ffd44ab179b630c9d79fbb4d280a"
-"libs.tech/verilog-a/psp103/JUNCAP200_macrodefs.include" = "62d5271df8aab2d171e4cf694dc7ab96f7f2b60e65aee8c6405d42b5986fe09b"
-"libs.tech/verilog-a/psp103/JUNCAP200_parlist.include" = "5189b125ba65900d15ca372ac665adcf501beab145ef44643773cd875bab764b"
-"libs.tech/verilog-a/psp103/JUNCAP200_varlist1.include" = "352d34aea53cc433b1f201374c946e6ee416aa873ba4d4ebbb6a93f6d97afb91"
-"libs.tech/verilog-a/psp103/JUNCAP200_varlist2.include" = "198fa59fc940dce7fb3d93a7ed435a8304fa9eb3a8f8acbce3df027fddeac88c"
-"libs.tech/verilog-a/psp103/PSP103_binning.include" = "9005565ed830799e59f970ee75e2b7da16562d6efb4fb9966ee77228a1b5b2a8"
-"libs.tech/verilog-a/psp103/PSP103_binpars.include" = "a8a3467dcc15491c3ce57ec764c5606fd0010555c6e9f4993bfb84ea99bf72f5"
-"libs.tech/verilog-a/psp103/PSP103_ChargesNQS.include" = "4c748973f874ad8599153fab85f92a9b3fc6fa17375f83023ef0a4dbe9878681"
-"libs.tech/verilog-a/psp103/PSP103_InitNQS.include" = "b619748704483c1e09b49a09a9502a7e9ad89d00d664475a636ec90c0803dfd9"
-"libs.tech/verilog-a/psp103/PSP103_macrodefs.include" = "dc1acff3800d3d98c43c213503300a767633c9e529be97170b44a0119d862fd9"
-"libs.tech/verilog-a/psp103/PSP103_module.include" = "cb8e10863ea8c01605274abf5809f9ba33ceead71a1001d0d2cec7d8cb3b1bdc"
-"libs.tech/verilog-a/psp103/PSP103_SPCalculation.include" = "9f5dddb3be0a021306663ca1da0da8fd8b3c39de1876c5d69910d9ac12e9fe2d"
+"libs.tech/verilog-a/psp103/Common103_macrodefs.include" = "14fb6781da0b440a7627aa605c3c59fbf9f755c8eca2b641765bb8d6248029e7"
+"libs.tech/verilog-a/psp103/JUNCAP200_InitModel.include" = "335c2b2e8d1ffc9a9c7d820cbe82308e4a91894455f6bbae0e62cdfa9049c690"
+"libs.tech/verilog-a/psp103/JUNCAP200_macrodefs.include" = "00d5153fe0a5f1da6523e67354e05c1ae08db2196bf711534fe44b65fb907b65"
+"libs.tech/verilog-a/psp103/JUNCAP200_parlist.include" = "d4350de852c966098f74adbd24f70b3e2ed8fec87c7f7d3569ee18168ece5901"
+"libs.tech/verilog-a/psp103/JUNCAP200_varlist.include" = "ee30317a2f4a03bfb6bdca471d72feacfa02d5f7cce664fe6ede99482fed37e7"
+"libs.tech/verilog-a/psp103/PSP103_macrodefs.include" = "fcb3d0830353c28710645cd28c9caf7610ebc0a05ed1ef89e0ef3e0799581d2b"
+"libs.tech/verilog-a/psp103/PSP103_module.include" = "1a37803aea033a823a472d13c9a4fcd98fd8c0e069d8b95474e01a49647cc069"
+"libs.tech/verilog-a/psp103/PSP103_nqs_macrodefs.include" = "d4e44d3c8634ce08502f9b25b4f6a56fbe75ce5b8a7d7be987af535b83f16746"
+"libs.tech/verilog-a/psp103/PSP103_parlist.include" = "7adbc8e7010fdc6b9c906dace441f2a443c4079693733387dad0d3e3a737ec6f"
+"libs.tech/verilog-a/psp103/PSP103_scaling.include" = "1a560ceffd722940f3aa67d64bcfc8f7925d4aa55a0c2caf0c933cf7a47dd54b"
+"libs.tech/verilog-a/psp103/juncap200.va" = "4833ba0c95cd9922d2277fe41ba7aa81028866b1850357273c4f62cd635d96e0"
+"libs.tech/verilog-a/psp103/psp103.va" = "9bab5086f8e203a820043538ede898d0812d07371b1aa6f081d806aaad95cd50"
+"libs.tech/verilog-a/psp103/psp103_nqs.va" = "084ca6b4932a7db2717e7143345c9a9ff1bd62a1fb0db9af3100f7428aba91dd"
+"libs.tech/verilog-a/psp103/psp103t.va" = "856166de39aaa247204763e8e347c912fde8f27312f6a34e4cac975389810fd2"
 "libs.tech/ngspice/models/cornerMOSlv.lib" = "03d505847c880d233b341be115a1e5460edf4d8e9b3e8a7df791a52fa4455d67"
-"libs.tech/ngspice/models/sg13g2_moslv_mod.lib" = "124c48af28aee8f4788170b50dbb4d798e7d830c6bb37516f749e16f676fa9db"
+"libs.tech/ngspice/models/sg13g2_moslv_mod.lib" = "84ec57080b9dd4666417f05db6f7b34c8dd3f12118929f9b308018613bece16e"
 "libs.tech/ngspice/models/sg13g2_moslv_mismatch.lib" = "2d3251e2d42eadb0f8af152a4915fdc60a68bceb95a2d17a52f90cfb34b7e63e"
-"libs.tech/ngspice/models/sg13g2_moslv_mod_mismatch.lib" = "67672ffa1f224294a90270f687d11b804a24dbf268071c5cd98923ab1b3e2f84"
+"libs.tech/ngspice/models/sg13g2_moslv_mod_mismatch.lib" = "fac66b4344da4e31dece9a95c32d7af5aac7b40a60b4e029201e1904fb4e8acd"
 "libs.tech/ngspice/models/sg13g2_moslv_parm.lib" = "cbf10b8453a18bb70b8ad0d6e40faa0937338e699b5460947a94900db6c92a6e"
-"libs.tech/ngspice/models/sg13g2_moslv_stat.lib" = "7f4cf8df714e327348ba3975a2630e9d7dd7ae1a7a88817df4890e82745f0f52"
+"libs.tech/ngspice/models/sg13g2_moslv_stat.lib" = "8d807e0ae41be381e655bf51f0eecf72269c8eaa022a2da59a1c90b0772e229a"
 
 [layers]
 Activ = { drawing = [1, 0] }
@@ -209,6 +209,10 @@ site_width = 480
 row_height = 3780
 power = "VDD"
 ground = "VSS"
+# Imported standard-cell artwork belongs to the digital region of the foundry deck.
+digital_marker = [16, 0]
+# The stock low tie has two contacts with 50 nm poly enclosure.
+invert_tie_high = true
 lef = "libs.ref/sg13g2_stdcell/lef/sg13g2_stdcell.lef"
 gds = "libs.ref/sg13g2_stdcell/gds/sg13g2_stdcell.gds"
 cdl = "libs.ref/sg13g2_stdcell/cdl/sg13g2_stdcell.cdl"
@@ -229,8 +233,8 @@ well_cap = ["NWell", 500]
 # The latch with a reset is two sites narrower than the one without; its reset is tied off.
 latch = { cell = "sg13g2_dlhrq_1", pins = { d = "D", gate = "GATE", reset_n = "RESET_B", q = "Q" }, sim_delay_ps = 250 }
 dff = { cell = "sg13g2_dfrbpq_1", pins = { d = "D", clk = "CLK", reset_n = "RESET_B", q = "Q" }, sim_delay_ps = 300 }
-# The start flip-flop of an SRAM port: its inverted output sets the access latch.
-dffn = { cell = "sg13g2_dfrbp_1", pins = { d = "D", clk = "CLK", reset_n = "RESET_B", q = "Q", q_n = "Q_N" }, sim_delay_ps = 300 }
+# The x2 start flop clears the long Metal1 run spacing at its internal connections.
+dffn = { cell = "sg13g2_dfrbp_2", pins = { d = "D", clk = "CLK", reset_n = "RESET_B", q = "Q", q_n = "Q_N" }, sim_delay_ps = 300 }
 icg = { cell = "sg13g2_lgcp_1", pins = { en = "GATE", clk = "CLK", gclk = "GCLK" }, sim_delay_ps = 200 }
 inv = { cell = "sg13g2_inv_1", pins = { a = "A", y = "Y" }, drive_f = 31e-15, input_f = 2.7e-15 }
 inv2 = { cell = "sg13g2_inv_2", pins = { a = "A", y = "Y" }, drive_f = 62e-15, input_f = 5.3e-15 }
@@ -325,6 +329,8 @@ stdcell_liberty = "typ_1p20V_25C"
 mos_lib = "libs.tech/ngspice/models/cornerMOSlv.lib"
 osdi_dir = "libs.tech/ngspice/osdi"
 osdi = ["psp103.osdi", "psp103_nqs.osdi", "r3_cmc.osdi", "mosvar.osdi"]
+# RustRCX represents extracted interconnect with linear parasitics.
+native_osdi = ["psp103.osdi", "psp103_nqs.osdi"]
 
 # Post-layout netlists come from magic: devices with their drawn sizes and source/drain
 # geometry, node-to-substrate and node-to-node capacitance of every net. The reference

@@ -10,4 +10,5 @@
 pub mod liberty;
 pub mod model;
 pub mod regfile;
+pub mod sizing;
 pub mod sram;

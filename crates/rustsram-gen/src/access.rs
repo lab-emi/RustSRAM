@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use rustsram_cells::LeafLibrary;
-use rustsram_tech::{Dbu, Orient, Rect, Tech, Trans, geom};
+use rustsram_tech::{Dbu, Orient, Point, Rect, Tech, Trans, geom};
 
 use crate::GenError;
 use crate::netlist::{Design, Instance};
@@ -24,6 +24,8 @@ pub struct Access {
     pub ix: u32,
     /// Horizontal track of the cut.
     pub iy: u32,
+    /// The pin already has metal on the track layer.
+    pub direct: bool,
     /// Landing to draw on the pin layer, if the pin metal does not contain one.
     pub patch: Option<Rect>,
     /// Offset of the cut from the node, where only a shifted cut lands on the pin. The
@@ -103,6 +105,12 @@ pub struct PinLayerIndex {
     /// Largest offset of a cut along its track for which the landing above stays within
     /// the reach of a pad, so that the spacing to the next net on the track is kept.
     max_slide: Dbu,
+    /// Permit a landing to extend the pin at an off-track cut.
+    slide_landings: bool,
+    /// Rail pitch, phase and clearance of the access cut's landing.
+    rails: Option<(Dbu, Dbu, Dbu)>,
+    /// Enlarge the search window when one track spans multiple placement sites.
+    coarse_x: bool,
     /// Manufacturing grid.
     step: Dbu,
     /// The allowed offsets of a cut from its node, nearest first.
@@ -152,6 +160,10 @@ impl PinLayerIndex {
             width: layer.width,
             max_shift: (0, 0),
             max_slide: 0,
+            slide_landings: tech.grid.cut_slide.is_some(),
+            rails: None,
+            coarse_x: tech.grid.pitch_x > tech.stdcells.site_width
+                || tech.stdcells.power_rail_layer.is_some(),
             step: tech.manufacturing_grid.max(1),
             shifts: Vec::new(),
             shift_cache: RefCell::new(HashMap::new()),
@@ -177,6 +189,24 @@ impl PinLayerIndex {
                 Some(slide) => slide / grid * grid,
                 None => (reach / grid).max(0) * grid,
             };
+            if index.coarse_x {
+                let overlap = above.width / 2 + landing - grid;
+                index.max_shift.0 = index.max_shift.0.min(overlap);
+                index.max_shift.1 = index.max_shift.1.min(overlap);
+            }
+            if tech.stdcells.power_rail_layer.as_deref() == Some(&above.name) {
+                let height = tech.stdcells.row_height;
+                let phase = design
+                    .insts
+                    .iter()
+                    .find_map(|i| i.loc)
+                    .map_or(0, |loc| loc.y.rem_euclid(height));
+                let clearance = tech.stdcells.power_rail_half_width
+                    + above.space
+                    + via.size / 2
+                    + via.endcap_above;
+                index.rails = Some((height, phase, clearance));
+            }
         }
         index.shifts = index.shift_list();
         if via.size % 2 != 0 {
@@ -217,6 +247,13 @@ impl PinLayerIndex {
             index.ranges.push((start, index.metal.len() as u32));
         }
         Ok(index)
+    }
+
+    fn clears_rail(&self, y: Dbu) -> bool {
+        self.rails.is_none_or(|(pitch, phase, clearance)| {
+            let delta = (y - phase).rem_euclid(pitch);
+            delta.min(pitch - delta) >= clearance
+        })
     }
 
     fn span(&self, r: &Rect) -> (i64, i64, i64, i64) {
@@ -327,7 +364,13 @@ impl PinLayerIndex {
         };
         let long = self.half_cut + self.endcap;
         let short = self.half_cut + self.enclosure;
-        let reach = bbox.grown(long);
+        let reach = if self.coarse_x {
+            let x = long + self.max_shift.0.max(self.max_shift.1);
+            let y = long + self.max_slide;
+            Rect::new(bbox.x0 - x, bbox.y0 - y, bbox.x1 + x, bbox.y1 + y)
+        } else {
+            bbox.grown(long)
+        };
         let ix0 = (reach.x0 - self.off_x).div_euclid(self.pitch_x).max(0);
         let ix1 = (reach.x1 - self.off_x).div_euclid(self.pitch_x);
         let iy0 = (reach.y0 - self.off_y).div_euclid(self.pitch_y).max(0);
@@ -339,6 +382,9 @@ impl PinLayerIndex {
                     self.off_x + ix * self.pitch_x,
                     self.off_y + iy * self.pitch_y,
                 );
+                if !self.clears_rail(cy) {
+                    continue;
+                }
                 let landings = [
                     Rect::centered(cx, cy, long, short),
                     Rect::centered(cx, cy, short, long),
@@ -347,6 +393,7 @@ impl PinLayerIndex {
                     out.push(Access {
                         ix: ix as u32,
                         iy: iy as u32,
+                        direct: false,
                         patch: None,
                         dx: 0,
                         dy: 0,
@@ -359,6 +406,7 @@ impl PinLayerIndex {
                     out.push(Access {
                         ix: ix as u32,
                         iy: iy as u32,
+                        direct: false,
                         patch: Some(*patch),
                         dx: 0,
                         dy: 0,
@@ -378,25 +426,53 @@ impl PinLayerIndex {
                         Some(shift) => shift,
                         None => {
                             let shift = self.shifts.iter().copied().find(|&(dx, dy)| {
-                                [
-                                    Rect::centered(dx, dy, long, short),
-                                    Rect::centered(dx, dy, short, long),
-                                ]
-                                .iter()
-                                .any(|l| Self::covered(*l, &key))
+                                self.clears_rail(cy + dy)
+                                    && [
+                                        Rect::centered(dx, dy, long, short),
+                                        Rect::centered(dx, dy, short, long),
+                                    ]
+                                    .iter()
+                                    .any(|l| Self::covered(*l, &key))
                             });
                             self.shift_cache.borrow_mut().insert(key, shift);
                             shift
                         }
                     };
-                    if let Some((dx, dy)) = shift {
+                    if let Some((dx, dy)) = shift.filter(|&(_, dy)| self.clears_rail(cy + dy)) {
                         out.push(Access {
                             ix: ix as u32,
                             iy: iy as u32,
+                            direct: false,
                             patch: None,
                             dx,
                             dy,
                             cost: 0.25,
+                        });
+                    } else if self.rails.is_some()
+                        && let Some((dx, dy, patch)) = self.shifts.iter().find_map(|&(dx, dy)| {
+                            let (x, y) = (cx + dx, cy + dy);
+                            if !self.clears_rail(y) {
+                                return None;
+                            }
+                            [
+                                Rect::centered(x, y, long, short),
+                                Rect::centered(x, y, short, long),
+                            ]
+                            .into_iter()
+                            .find(|r| r.overlaps(&bbox) && self.patch_fits(r, &own, inst, pin))
+                            .map(|r| (dx, dy, r))
+                        })
+                    {
+                        // Extend the pin at an off-grid cut where a centred
+                        // landing does not fit.
+                        out.push(Access {
+                            ix: ix as u32,
+                            iy: iy as u32,
+                            direct: false,
+                            patch: Some(patch),
+                            dx,
+                            dy,
+                            cost: 0.75,
                         });
                     }
                 }
@@ -420,15 +496,28 @@ impl PinLayerIndex {
         let Some(bbox) = own.iter().copied().reduce(|a, b| a.union(&b)) else {
             return Vec::new();
         };
+        let centred = self.bridge_points(&own, bbox, self.coarse_x);
+        if self.coarse_x || !self.slide_landings || !centred.is_empty() {
+            centred
+        } else {
+            self.bridge_points(&own, bbox, true)
+        }
+    }
+
+    fn bridge_points(&self, own: &[Rect], bbox: Rect, flexible: bool) -> Vec<(u32, u32, Point)> {
         let long = self.half_cut + self.endcap;
         let short = self.half_cut + self.enclosure;
         let half = self.pitch_x / 2;
-        let ix0 = (bbox.x0 - self.off_x - half)
+        let offset = if flexible { 0 } else { half };
+        let ix0 = (bbox.x0 - self.off_x - offset)
             .div_euclid(self.pitch_x)
             .max(0);
-        let ix1 = (bbox.x1 - self.off_x - half).div_euclid(self.pitch_x);
-        let iy0 = (bbox.y0 - self.off_y).div_euclid(self.pitch_y).max(0);
-        let iy1 = (bbox.y1 - self.off_y).div_euclid(self.pitch_y);
+        let ix1 = (bbox.x1 - self.off_x - offset).div_euclid(self.pitch_x);
+        let slide = if flexible { self.pitch_y / 2 } else { 0 };
+        let iy0 = (bbox.y0 - self.off_y - slide)
+            .div_euclid(self.pitch_y)
+            .max(0);
+        let iy1 = (bbox.y1 - self.off_y + slide).div_euclid(self.pitch_y);
         let mut out = Vec::new();
         for iy in iy0..=iy1 {
             for ix in ix0..=ix1 {
@@ -436,12 +525,42 @@ impl PinLayerIndex {
                     self.off_x + ix * self.pitch_x + half,
                     self.off_y + iy * self.pitch_y,
                 );
-                let landings = [
-                    Rect::centered(cx, cy, long, short),
-                    Rect::centered(cx, cy, short, long),
-                ];
-                if landings.iter().any(|l| Self::covered(*l, &own)) {
-                    out.push((ix as u32, iy as u32, rustsram_tech::Point::new(cx, cy)));
+                if !self.clears_rail(cy) {
+                    continue;
+                }
+                if flexible {
+                    // The pin can sit anywhere between the two tracks. Keep a cut
+                    // inside the original pin and within half a row of the bridge.
+                    let at = own
+                        .iter()
+                        .flat_map(|r| {
+                            [(long, short), (short, long)].into_iter().filter_map(
+                                move |(hx, hy)| {
+                                    let x0 = (r.x0 + hx).max(cx - half);
+                                    let x1 = (r.x1 - hx).min(cx + half);
+                                    let y0 = (r.y0 + hy).max(cy - slide);
+                                    let y1 = (r.y1 - hy).min(cy + slide);
+                                    if x0 > x1 || y0 > y1 {
+                                        return None;
+                                    }
+                                    let x = cx.clamp(x0, x1);
+                                    let y = cy.clamp(y0, y1);
+                                    self.clears_rail(y).then_some((x, y))
+                                },
+                            )
+                        })
+                        .min_by_key(|&(x, y)| ((y - cy).abs(), (x - cx).abs(), x, y));
+                    if let Some((x, y)) = at {
+                        out.push((ix as u32, iy as u32, Point::new(x, y)));
+                    }
+                } else {
+                    let landings = [
+                        Rect::centered(cx, cy, long, short),
+                        Rect::centered(cx, cy, short, long),
+                    ];
+                    if landings.iter().any(|l| Self::covered(*l, own)) {
+                        out.push((ix as u32, iy as u32, Point::new(cx, cy)));
+                    }
                 }
             }
         }

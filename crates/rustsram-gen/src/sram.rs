@@ -39,6 +39,8 @@ use crate::regfile::{Builder, DIRECT_FANOUT, Fan};
 /// An SRAM as logic plus the organisation of its array.
 #[derive(Clone, Debug)]
 pub struct Sram {
+    /// Broadcast row decoder nets with a dedicated vertical routing track.
+    pub(crate) row_spines: Vec<NetId>,
     /// The netlist: standard cells and the array block.
     pub design: Design,
     /// Word lines.
@@ -105,7 +107,8 @@ impl Sram {
 }
 
 /// Tunable choices of the generator.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct SramOptions {
     /// Delay cells added to the completion of a write, beyond those that follow from the
     /// precharge guard: more time for a cell to take its data.
@@ -158,16 +161,29 @@ pub struct SramOptions {
 impl SramOptions {
     /// Whether a port of `ports` ports in `role` with a column multiplexer of `mux` gets the
     /// drawn periphery; an error when it is required and the port cannot have it.
-    fn drawn_for(&self, name: &str, ports: u32, role: Role, mux: u32) -> Result<bool, GenError> {
+    fn drawn_for(
+        &self,
+        name: &str,
+        tech: &Tech,
+        ports: u32,
+        role: Role,
+        mux: u32,
+    ) -> Result<bool, GenError> {
         // A port that reads and writes, of a cell with one port or two (`2rw`); with two,
         // its unselected columns stay precharged (`hold_unselected`).
-        let allowed = ports <= 2 && role == Role::ReadWrite && mux >= 2;
+        let allowed = ports <= 2
+            && role == Role::ReadWrite
+            && mux >= 2
+            && tech
+                .devices
+                .as_ref()
+                .is_some_and(|devices| devices.frame.is_some());
         match self.drawn {
             None => Ok(allowed),
             Some(false) => Ok(false),
             Some(true) if allowed => Ok(true),
             Some(true) => Err(GenError::Spec(format!(
-                "{name}: the drawn periphery is for read-write ports (1rw, 2rw) with a column multiplexer"
+                "{name}: drawn periphery requires a supported device frame and read-write ports with a column multiplexer"
             ))),
         }
     }
@@ -617,7 +633,13 @@ pub fn observed_nets(design: &Design) -> Vec<String> {
             for (_, net) in &inst.pins {
                 let name = &design.nets[net.0 as usize];
                 let local = name.strip_prefix(&own).unwrap_or(name);
-                let between = gates.contains(&local) && local != "rstb";
+                // Synthesized input inverters for roles with `inverted_inputs` (such as
+                // `n_rstb_a_n_inv` = !n_pending or `n_pending_b_n_inv` = !n_we_qb) follow
+                // `WE` when the next cycle's inputs arrive, just like the excluded nets they
+                // invert.
+                let synth_inv = local.ends_with("_inv")
+                    && gates.iter().any(|g| local.starts_with(&format!("{g}_")));
+                let between = (gates.contains(&local) && local != "rstb") || synth_inv;
                 if !between && !local.starts_with("we_q") && !nets.contains(name) {
                     nets.push(name.clone());
                 }
@@ -704,40 +726,46 @@ pub fn setup_races_for(design: &Design, port: &str) -> Vec<Race> {
             |net: &str, prefixes: &[&str]| prefixes.iter().any(|p| net.starts_with(&ours(p)));
         // (input, prefixes of the enable nets, direction of their edge, prefixes of the
         // settle nets; none: every other input)
-        let rule: Option<(&'static str, &[&str], bool, Option<&[&str]>)> = if numbered("wsel") {
-            if inputs.iter().any(|n| starts(n, &["n_wlen"]) || *n == run) {
-                Some(("ADDR", &["n_wlen", "n_run"], true, None))
+        let rule: Option<(&'static str, &[&str], bool, Option<&[&str]>)> =
+            if inputs.iter().any(|n| starts(n, &["n_rbank_en"]))
+                && name.starts_with("rbank")
+                && name.ends_with("_b")
+            {
+                Some(("ADDR", &["n_rbank_en"], true, None))
+            } else if numbered("wsel") {
+                if inputs.iter().any(|n| starts(n, &["n_wlen"]) || *n == run) {
+                    Some(("ADDR", &["n_wlen", "n_run"], true, None))
+                } else {
+                    // The enable is folded into the first decode group.
+                    Some(("ADDR", &["n_r_pd0_"], true, None))
+                }
+            } else if numbered("r_pd0_") && inputs.iter().any(|n| starts(n, &["n_r_en", "n_pre"])) {
+                Some(("ADDR", &["n_r_en", "n_pre"], false, None))
+            } else if numbered("te") {
+                Some(("ADDR", &["n_wr"], true, Some(&["n_csel", "n_c_pd"])))
+            } else if numbered("rz") || numbered("ro") {
+                Some(("ADDR", &["n_sense"], sense_rising, None))
+            } else if name == "wr" || name == "rd" || name == "rd_b" {
+                Some(("WE", &["n_pre"], false, Some(&["n_we_q"])))
+            } else if numbered("at") || numbered("ac") {
+                Some(("DIN", &["n_hold"], false, Some(&["n_dq"])))
+            } else if numbered("wr") {
+                Some(("MASK", &["n_wr"], true, Some(&["n_mq"])))
+            } else if numbered("cwsel") {
+                // Drawn periphery: the write multiplexers of a column, its select line against
+                // the write signal.
+                Some(("ADDR", &["n_wr"], true, Some(&["n_csel", "n_c_pd"])))
+            } else if numbered("pchb") {
+                // Drawn periphery with two ports: a column's precharge ends when an access
+                // starts and selects it, so its select line races the end of the precharge.
+                Some(("ADDR", &["n_pchb"], true, Some(&["n_csel", "n_c_pd"])))
+            } else if numbered("pm") {
+                // Drawn periphery: the write data lines of a bit against the write select of a
+                // column (reference columns take tied nets and are left out).
+                Some(("DIN", &["n_cwsel"], true, Some(&["n_dw"])))
             } else {
-                // The enable is folded into the first decode group.
-                Some(("ADDR", &["n_r_pd0_"], true, None))
-            }
-        } else if numbered("r_pd0_") && inputs.iter().any(|n| starts(n, &["n_r_en", "n_pre"])) {
-            Some(("ADDR", &["n_r_en", "n_pre"], false, None))
-        } else if numbered("te") {
-            Some(("ADDR", &["n_wr"], true, Some(&["n_csel", "n_c_pd"])))
-        } else if numbered("rz") || numbered("ro") {
-            Some(("ADDR", &["n_sense"], sense_rising, None))
-        } else if name == "wr" || name == "rd" || name == "rd_b" {
-            Some(("WE", &["n_pre"], false, Some(&["n_we_q"])))
-        } else if numbered("at") || numbered("ac") {
-            Some(("DIN", &["n_hold"], false, Some(&["n_dq"])))
-        } else if numbered("wr") {
-            Some(("MASK", &["n_wr"], true, Some(&["n_mq"])))
-        } else if numbered("cwsel") {
-            // Drawn periphery: the write multiplexers of a column, its select line against
-            // the write signal.
-            Some(("ADDR", &["n_wr"], true, Some(&["n_csel", "n_c_pd"])))
-        } else if numbered("pchb") {
-            // Drawn periphery with two ports: a column's precharge ends when an access
-            // starts and selects it, so its select line races the end of the precharge.
-            Some(("ADDR", &["n_pchb"], true, Some(&["n_csel", "n_c_pd"])))
-        } else if numbered("pm") {
-            // Drawn periphery: the write data lines of a bit against the write select of a
-            // column (reference columns take tied nets and are left out).
-            Some(("DIN", &["n_cwsel"], true, Some(&["n_dw"])))
-        } else {
-            None
-        };
+                None
+            };
         let Some((input, enable, rising, settle)) = rule else {
             continue;
         };
@@ -1010,6 +1038,102 @@ struct PortLines {
     bit_lines: Vec<(NetId, NetId)>,
     /// Word line per row.
     word_lines: Vec<NetId>,
+    /// Row decoder nets that span the array height.
+    row_spines: Vec<NetId>,
+}
+
+/// One local decoder and one enable per 32 consecutive word lines. Only buffered
+/// predecode and enable signals cross banks. Local buffers keep the broadcast loads
+/// independent of the number and drive of word-line drivers in each bank.
+fn banked_row_inputs(
+    b: &mut Builder<'_>,
+    row_addr: &[NetId],
+    rows: u32,
+    run: NetId,
+    wl_go: NetId,
+) -> Result<(Vec<Vec<NetId>>, Vec<NetId>), GenError> {
+    const LOCAL_BITS: usize = 5;
+    const BANK_ROWS: u32 = 1 << LOCAL_BITS;
+    let (low, high) = row_addr.split_at(LOCAL_BITS);
+    let zone = Zone::Corner;
+    let mut spines = Vec::new();
+    let mut broadcast = |b: &mut Builder<'_>, tag: &str, address: &[NetId]| {
+        let uses = vec![1; group_sizes(address.len()).len()];
+        b.decode_groups(zone, tag, address, None, &uses)?
+            .into_iter()
+            .enumerate()
+            .map(|(g, lines)| {
+                lines
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, mut line)| {
+                        let net = b.gate(
+                            "buf8",
+                            "x",
+                            zone,
+                            &format!("{tag}_bus{g}_{i}"),
+                            &[line.take()],
+                        )?;
+                        spines.push(net);
+                        Ok(net)
+                    })
+                    .collect::<Result<Vec<_>, GenError>>()
+            })
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let low = broadcast(b, "rlo", low)?;
+    let high = broadcast(b, "rhi", high)?;
+    let on = b.gate("and2s", "x", zone, "rbank_on", &[run, wl_go])?;
+    let on = b.gate("buf8", "x", zone, "rbank_en", &[on])?;
+    spines.push(on);
+
+    let mut inputs = Vec::with_capacity(rows as usize);
+    for bank in 0..rows / BANK_ROWS {
+        let start = bank * BANK_ROWS;
+        let zone = Zone::RowPeriphery {
+            row: start + BANK_ROWS / 2,
+        };
+        let mut select = vec![on];
+        let mut address = bank as usize;
+        for group in &high {
+            select.push(group[address % group.len()]);
+            address /= group.len();
+        }
+        let inactive = b.nand(zone, &format!("rbank{bank}_b"), &select)?;
+        let mut enabled = b.fan(
+            zone,
+            &format!("wlen_bank{bank}"),
+            inactive,
+            BANK_ROWS as usize,
+            true,
+        )?;
+        let mut local = Vec::new();
+        let mut next = 0;
+        for (g, group) in low.iter().enumerate() {
+            let mut lines = Vec::new();
+            for (i, &signal) in group.iter().enumerate() {
+                let row = start + 2 * next;
+                next += 1;
+                lines.push(b.gate(
+                    "buf",
+                    "x",
+                    Zone::RowPeriphery { row },
+                    &format!("rbank{bank}_lo{g}_{i}"),
+                    &[signal],
+                )?);
+            }
+            local.push(lines);
+        }
+        for mut r in 0..BANK_ROWS as usize {
+            let mut select = vec![enabled.take()];
+            for group in &local {
+                select.push(group[r % group.len()]);
+                r /= group.len();
+            }
+            inputs.push(select);
+        }
+    }
+    Ok((inputs, spines))
 }
 
 /// Adds the pins and the logic of one port to the design in `b`: everything between its
@@ -1056,7 +1180,7 @@ fn build_port<'a>(
     let (reads, writes) = (plan.role != Role::Write, plan.role != Role::Read);
     let masked = masked && writes;
     let hold_unselected = (kit.ports > 1 || options.hold_unselected) && (mux > 1 || masked);
-    let drawn = options.drawn_for(&spec.name, kit.ports, plan.role, mux)?;
+    let drawn = options.drawn_for(&spec.name, b.tech, kit.ports, plan.role, mux)?;
 
     // ---- ports -----------------------------------------------------------------------------
     let clk = b.d.port(
@@ -1225,25 +1349,28 @@ fn build_port<'a>(
     let go = b.named("go");
     let go_b = b.named("go_b");
     let run = b.named("run");
+    let start = match (plan.role, we) {
+        // A port that only writes starts an access when its write enable says so.
+        (Role::Write, Some(we)) => we,
+        _ => ce.unwrap_or(ties[0]),
+    };
+    let mut go_pins = vec![("d", start), ("clk", clk), ("reset_n", pre), ("q", go)];
+    let complementary = b
+        .tech
+        .role("dffn")
+        .is_ok_and(|r| r.pins.contains_key("q_n"));
+    if complementary {
+        go_pins.push(("q_n", go_b));
+    }
     b.cell(
-        "dffn",
+        if complementary { "dffn" } else { "dff" },
         corner,
         "go",
-        &[
-            (
-                "d",
-                match (plan.role, we) {
-                    // A port that only writes starts an access when its write enable says so.
-                    (Role::Write, Some(we)) => we,
-                    _ => ce.unwrap_or(ties[0]),
-                },
-            ),
-            ("clk", clk),
-            ("reset_n", pre),
-            ("q", go),
-            ("q_n", go_b),
-        ],
+        &go_pins,
     )?;
+    if !complementary {
+        b.cell("inv", corner, "go_b", &[("a", go), ("y", go_b)])?;
+    }
     b.cell(
         "nand2s",
         corner,
@@ -1376,15 +1503,8 @@ fn build_port<'a>(
             spec.name
         )));
     }
-    let uses: Vec<usize> = sizes.iter().map(|s| rows as usize >> s).collect();
-    let enable_at_row = sizes.len() < 4;
-    let mut row_lines = b.decode_groups(
-        corner,
-        "r",
-        row_addr,
-        (!enable_at_row).then_some(pre),
-        &uses,
-    )?;
+    let banked = drawn && kit.ports == 1 && rows >= 1024;
+    let enable_at_row = sizes.len() < 4 || banked;
     // The enable of the rows: `go` and `n_rstb`, made next to every cluster of rows, so
     // that the word line goes off as soon as the access is complete.
     let rows_per_leaf = LEAF_SINKS as u32;
@@ -1393,19 +1513,47 @@ fn build_port<'a>(
     // there instead of at the end of the access (the bitline recharge was 3.2 of 10.5 pJ
     // of a 256x8 read with full swing).
     let wl_go = (drawn && enable_at_row).then(|| b.named("wlgo"));
-    let mut row_enable: Vec<Fan> = if !enable_at_row {
-        Vec::new()
+    let (row_inputs, row_spines) = if banked {
+        banked_row_inputs(&mut b, row_addr, rows, run, wl_go.unwrap_or(rstb))?
     } else {
-        let clusters: Vec<(Zone, usize)> = (0..rows.div_ceil(rows_per_leaf))
-            .map(|c| {
-                let first = c * rows_per_leaf;
-                (
-                    Zone::RowPeriphery { row: first },
-                    rows_per_leaf.min(rows - first) as usize,
-                )
+        let uses: Vec<usize> = sizes.iter().map(|s| rows as usize >> s).collect();
+        let mut row_lines = b.decode_groups(
+            corner,
+            "r",
+            row_addr,
+            (!enable_at_row).then_some(pre),
+            &uses,
+        )?;
+        let mut row_enable: Vec<Fan> = if !enable_at_row {
+            Vec::new()
+        } else {
+            let clusters: Vec<(Zone, usize)> = (0..rows.div_ceil(rows_per_leaf))
+                .map(|c| {
+                    let first = c * rows_per_leaf;
+                    (
+                        Zone::RowPeriphery { row: first },
+                        rows_per_leaf.min(rows - first) as usize,
+                    )
+                })
+                .collect();
+            b.gated_leaves(corner, "wlen", run, wl_go.unwrap_or(rstb), &clusters)?
+        };
+        let inputs = (0..rows)
+            .map(|r| {
+                let mut ins = Vec::new();
+                let mut rest = r as usize;
+                for group in &mut row_lines {
+                    let n = group.len();
+                    ins.push(group[rest % n].take());
+                    rest /= n;
+                }
+                if enable_at_row {
+                    ins.push(row_enable[(r / rows_per_leaf) as usize].take());
+                }
+                ins
             })
             .collect();
-        b.gated_leaves(corner, "wlen", run, wl_go.unwrap_or(rstb), &clusters)?
+        (inputs, Vec::new())
     };
     // The drivers of a word line: the weakest inverter rated for the line, or copies of
     // the strongest. The decoder gate of the row drives them itself when it can; otherwise
@@ -1414,7 +1562,7 @@ fn build_port<'a>(
     let (wl_role, wl_copies) =
         b.driver(&WORDLINE_DRIVERS, load / options.wordline_effort.max(1.0))?;
     let wl_input = wl_copies as f64 * b.input_f(wl_role)?;
-    let decoder_inputs = sizes.len() + usize::from(enable_at_row);
+    let decoder_inputs = row_inputs[0].len();
     let decoder = ["nand2", "nand2", "nand2", "nand3", "nand4"][decoder_inputs.clamp(1, 4)];
     let predriver = if wl_input <= DECODER_OVERLOAD * b.drive_f(decoder)? {
         None
@@ -1422,19 +1570,9 @@ fn build_port<'a>(
         Some(b.driver(&WORDLINE_PREDRIVERS, wl_input)?.0)
     };
     let mut word_lines = Vec::with_capacity(rows as usize);
-    for r in 0..rows {
+    for (r, ins) in (0..rows).zip(&row_inputs) {
         let zone = Zone::RowPeriphery { row: r };
-        let mut ins = Vec::new();
-        let mut rest = r as usize;
-        for group in row_lines.iter_mut() {
-            let n = group.len();
-            ins.push(group[rest % n].take());
-            rest /= n;
-        }
-        if enable_at_row {
-            ins.push(row_enable[(r / rows_per_leaf) as usize].take());
-        }
-        let sel_b = b.nand(zone, &format!("wsel{r}"), &ins)?;
+        let sel_b = b.nand(zone, &format!("wsel{r}"), ins)?;
         let wl = b.named(&format!("wl{r}"));
         let last_in = match predriver {
             None => sel_b,
@@ -2028,6 +2166,7 @@ fn build_port<'a>(
         PortLines {
             bit_lines,
             word_lines,
+            row_spines,
         },
     ))
 }
@@ -2530,9 +2669,11 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: SramOptions) -> Result<Sra
     // ---- the ports and the array --------------------------------------------------------------------
     let mut bitline_pins: Vec<(String, NetId)> = Vec::new();
     let mut wordline_pins: Vec<(String, NetId)> = Vec::new();
+    let mut row_spines = Vec::new();
     for (index, plan) in plans.iter().enumerate() {
         let (next, lines) = build_port(b, spec, kit, options, *plan)?;
         b = next;
+        row_spines.extend(lines.row_spines);
         // The pins of the array are named by the ports of the cell, whatever the memory
         // calls the port that uses them.
         let of_cell = if plans.len() == 1 {
@@ -2553,6 +2694,7 @@ pub fn build(spec: &MemorySpec, tech: &Tech, options: SramOptions) -> Result<Sra
     pins.push((tech.stdcells.power.clone(), b.d.vdd));
     pins.push((tech.stdcells.ground.clone(), b.d.vss));
     let mut sram = Sram {
+        row_spines,
         design: b.d,
         rows,
         columns,

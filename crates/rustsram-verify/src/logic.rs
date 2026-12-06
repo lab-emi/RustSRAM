@@ -16,7 +16,17 @@ use rustsram_spec::{CheckRecord, CheckStatus, MemorySpec, Product};
 use rustsram_tech::Tech;
 use rustsram_views::verilog;
 
+use crate::native::{self, Backend, SIM};
 use crate::tools::{self, Limits, ToolError};
+
+const SOURCES: &[&str] = &[
+    "drawn.v",
+    "cells_delayed.v",
+    "gates.v",
+    "blocks.v",
+    "model.v",
+    "tb.v",
+];
 
 /// Result of one simulation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +79,33 @@ pub fn simulate_scattered(
     cycles: u32,
     seed: u32,
     scatter: Option<(u32, f64)>,
+) -> Result<SimCount, ToolError> {
+    simulate_with_backend(
+        spec,
+        design,
+        tech,
+        cells,
+        pdk_root,
+        dir,
+        cycles,
+        seed,
+        scatter,
+        Backend::Referee,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn simulate_with_backend(
+    spec: &MemorySpec,
+    design: &Design,
+    tech: &Tech,
+    cells: &LeafLibrary,
+    pdk_root: &Path,
+    dir: &Path,
+    cycles: u32,
+    seed: u32,
+    scatter: Option<(u32, f64)>,
+    backend: Backend,
 ) -> Result<SimCount, ToolError> {
     let io = |source| ToolError::Io {
         tool: "filesystem".into(),
@@ -141,11 +178,27 @@ pub fn simulate_scattered(
     fs::write(dir.join("blocks.v"), blocks).map_err(io)?;
     fs::write(dir.join("drawn.v"), cells.drawn_verilog()).map_err(io)?;
     // 40 ns period: far above the nominal delays, so only the order of events matters.
+    let bench = match backend {
+        Backend::Native => verilog::native_testbench,
+        Backend::Referee => verilog::testbench,
+    };
     fs::write(
         dir.join("tb.v"),
-        verilog::testbench(spec, design, &dut, &reference, cycles, 40_000, seed),
+        bench(spec, design, &dut, &reference, cycles, 40_000, seed),
     )
     .map_err(io)?;
+    if backend == Backend::Native {
+        let text = native::simulate_logic(tech, pdk_root, dir, SOURCES)?;
+        return parse_result(&text).ok_or_else(|| {
+            native::tool_error(
+                SIM,
+                format!(
+                    "no testbench result in {}",
+                    dir.join("rustsim.log").display()
+                ),
+            )
+        });
+    }
     let mut args: Vec<String> = vec![
         "-g2005".into(),
         "-o".into(),
@@ -159,14 +212,7 @@ pub fn simulate_scattered(
     for file in &tech.stdcells.verilog {
         args.push(pdk_root.join(file).display().to_string());
     }
-    for file in [
-        "drawn.v",
-        "cells_delayed.v",
-        "gates.v",
-        "blocks.v",
-        "model.v",
-        "tb.v",
-    ] {
+    for &file in SOURCES {
         args.push(file.into());
     }
     tools::run(
@@ -277,7 +323,7 @@ fn parse_result(text: &str) -> Option<SimCount> {
 ///   complement of what is written and reads back wrong.
 pub fn defect_control(design: &Design) -> Option<Design> {
     let mut broken = design.clone();
-    let (first, last, pin) = if design.blocks.is_empty() {
+    let (first, last, p_first, p_last) = if design.blocks.is_empty() {
         let latches: Vec<usize> = broken
             .insts
             .iter()
@@ -285,7 +331,9 @@ pub fn defect_control(design: &Design) -> Option<Design> {
             .filter(|(_, i)| i.name.starts_with("u_bit_"))
             .map(|(i, _)| i)
             .collect();
-        (*latches.first()?, *latches.last()?, "Q")
+        let (&first, &last) = (latches.first()?, latches.last()?);
+        let q = |i: usize| design.insts[i].pins.iter().position(|(pin, _)| pin == "Q");
+        (first, last, q(first)?, q(last)?)
     } else {
         // The first port of a memory with two, which writes: its drivers carry the port's
         // prefix.
@@ -297,7 +345,15 @@ pub fn defect_control(design: &Design) -> Option<Design> {
             })
         };
         match (find("dt0"), find("dc0"), find("pm0")) {
-            (Some(t), Some(c), _) => (t, c, "Z"),
+            (Some(t), Some(c), _) => {
+                let bitline = |i: usize, suffix: &str| {
+                    design.insts[i]
+                        .pins
+                        .iter()
+                        .position(|(_, net)| design.nets[net.0 as usize].ends_with(suffix))
+                };
+                (t, c, bitline(t, "_blt0")?, bitline(c, "_blc0")?)
+            }
             (_, _, Some(pm)) => {
                 // The drawn periphery: the first column's precharge and write multiplexer
                 // with its bitlines swapped, which writes that column inverted.
@@ -315,11 +371,6 @@ pub fn defect_control(design: &Design) -> Option<Design> {
     if first == last {
         return None;
     }
-    let p_first = broken.insts[first]
-        .pins
-        .iter()
-        .position(|(p, _)| p == pin)?;
-    let p_last = broken.insts[last].pins.iter().position(|(p, _)| p == pin)?;
     let (a, b) = (
         broken.insts[first].pins[p_first].1,
         broken.insts[last].pins[p_last].1,
@@ -338,6 +389,59 @@ pub fn check(
     pdk_root: &Path,
     dir: &Path,
     cycles: u32,
+) -> CheckRecord {
+    check_with_backend(
+        spec,
+        design,
+        tech,
+        cells,
+        pdk_root,
+        dir,
+        cycles,
+        Backend::Referee,
+    )
+}
+
+/// Runs the gate testbench, delay-scatter runs and a topology mutant using the selected simulator.
+#[allow(clippy::too_many_arguments)]
+pub fn check_with_backend(
+    spec: &MemorySpec,
+    design: &Design,
+    tech: &Tech,
+    cells: &LeafLibrary,
+    pdk_root: &Path,
+    dir: &Path,
+    cycles: u32,
+    backend: Backend,
+) -> CheckRecord {
+    let mut record = check_impl(spec, design, tech, cells, pdk_root, dir, cycles, backend);
+    if backend == Backend::Native {
+        let dirs = [dir.join("gates"), dir.join("control")]
+            .into_iter()
+            .chain((1..=SCATTER_RUNS).map(|run| dir.join(format!("scatter{run}"))));
+        let files: Vec<_> = dirs
+            .flat_map(|d| [d.join("rustsim.json"), d.join("rustsim.log")])
+            .collect();
+        let paths: Vec<_> = files.iter().map(|p| p.as_path()).collect();
+        record.evidence = crate::gates::evidence(dir.parent().unwrap_or(dir), &paths);
+        if record.status == CheckStatus::Passed && record.control_rejected != Some(true) {
+            record.status = CheckStatus::Unverified;
+            record.summary = "the gate simulation did not reject its wiring mutant".into();
+        }
+    }
+    record
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_impl(
+    spec: &MemorySpec,
+    design: &Design,
+    tech: &Tech,
+    cells: &LeafLibrary,
+    pdk_root: &Path,
+    dir: &Path,
+    cycles: u32,
+    backend: Backend,
 ) -> CheckRecord {
     let mut record = CheckRecord::unverified("not run");
     record.scope.insert(
@@ -358,7 +462,11 @@ pub fn check(
         "timing".into(),
         "nominal per-cell delays; not a timing check".into(),
     );
-    let version = match tools::version("iverilog", &["-V"]) {
+    let (tool, flag) = match backend {
+        Backend::Native => (SIM, "--version"),
+        Backend::Referee => ("iverilog", "-V"),
+    };
+    let version = match tools::version(tool, &[flag]) {
         Ok(v) => v,
         Err(e) => {
             record.summary = e.to_string();
@@ -374,7 +482,12 @@ pub fn check(
             return record;
         }
     }
-    match simulate(spec, design, tech, cells, pdk_root, &main_dir, cycles, 1) {
+    let simulate = |design: &Design, dir: &Path, scatter| {
+        simulate_with_backend(
+            spec, design, tech, cells, pdk_root, dir, cycles, 1, scatter, backend,
+        )
+    };
+    match simulate(design, &main_dir, None) {
         Ok(count) => {
             record.values.insert("checks".into(), count.checks as f64);
             record
@@ -433,17 +546,7 @@ pub fn check(
             record.summary = format!("{}: {e}", scatter_dir.display());
             return record;
         }
-        match simulate_scattered(
-            spec,
-            design,
-            tech,
-            cells,
-            pdk_root,
-            &scatter_dir,
-            cycles,
-            1,
-            Some((run, DELAY_SPREAD)),
-        ) {
+        match simulate(design, &scatter_dir, Some((run, DELAY_SPREAD))) {
             Ok(count) => {
                 record
                     .values
@@ -465,16 +568,7 @@ pub fn check(
     }
     record.control_rejected = match defect_control(design) {
         None => None,
-        Some(broken) => match simulate(
-            spec,
-            &broken,
-            tech,
-            cells,
-            pdk_root,
-            &control_dir,
-            cycles,
-            1,
-        ) {
+        Some(broken) => match simulate(&broken, &control_dir, None) {
             Ok(count) => {
                 record
                     .values

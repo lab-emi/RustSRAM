@@ -35,6 +35,8 @@ pub struct ArrayPlace {
 /// What the placement of the logic of one port needs to know of the memory.
 #[derive(Clone, Copy, Debug)]
 pub struct PortShape {
+    /// Dedicated tracks between the word-line drivers and the array.
+    pub row_spines: u32,
     /// Data bits.
     pub width: u32,
     /// Columns per data bit.
@@ -115,6 +117,19 @@ impl Floorplan {
 const MARGIN_X_TRACKS: Dbu = 1;
 const MARGIN_BOTTOM_TRACKS: Dbu = 3;
 const MARGIN_TOP_TRACKS: Dbu = 1;
+
+fn row_origin_y(tech: &Tech) -> Dbu {
+    let stride = tech.routing.get(2).map_or(1, |layer| layer.track_stride);
+    let stride = Dbu::from(stride);
+    // When standard-cell power rails occupy the first signal layer, leave enough
+    // horizontal tracks below row 0 for bottom-edge pins to escape before hitting rail 0.
+    let margin = if tech.stdcells.power_rail_layer.is_some() {
+        16
+    } else {
+        MARGIN_BOTTOM_TRACKS
+    };
+    ((margin + stride - 1) / stride) * stride * tech.grid.pitch_y
+}
 /// Most rows the registers and drivers below the array may take.
 const MAX_BOTTOM_ROWS: u32 = 64;
 /// Largest vertical displacement of a read-tree cell from its preferred row.
@@ -212,9 +227,10 @@ fn pack_bottom(cells: &[(u32, u32)], width: u32, rows: u32) -> Option<Vec<(u32, 
 pub fn place(rf: &mut Regfile, tech: &Tech, cells: &LeafLibrary) -> Result<Floorplan, GenError> {
     let site = tech.stdcells.site_width;
     let row_h = tech.stdcells.row_height;
-    if site != tech.grid.pitch_x || row_h % tech.grid.pitch_y != 0 {
+    if tech.grid.pitch_x % site != 0 || row_h % tech.grid.pitch_y != 0 {
         return Err(GenError::Tech(
-            "the routing grid must match the placement site and divide the row height".into(),
+            "the routing grid must be a multiple of the placement site and divide the row height"
+                .into(),
         ));
     }
     let mut widths = Widths {
@@ -398,7 +414,7 @@ pub fn place(rf: &mut Regfile, tech: &Tech, cells: &LeafLibrary) -> Result<Floor
 
     // ---- positions --------------------------------------------------------------------------
     let origin_x = MARGIN_X_TRACKS * tech.grid.pitch_x;
-    let origin_y = MARGIN_BOTTOM_TRACKS * tech.grid.pitch_y;
+    let origin_y = row_origin_y(tech);
     // occupied[row] = list of (first site, width) of placed cells.
     let mut occupied: Vec<Vec<(u32, u32)>> = vec![Vec::new(); total_rows as usize];
     let mut put = |design: &mut Design, i: usize, row: u32, site_x: u32, w: u32| {
@@ -459,7 +475,15 @@ pub fn place(rf: &mut Regfile, tech: &Tech, cells: &LeafLibrary) -> Result<Floor
 
     // A library whose cells do not tie their wells gets tap cells in every row; the rows
     // grow by the taps.
-    let sites = match insert_taps(design, tech, &mut widths, &mut occupied, origin_x, origin_y)? {
+    let sites = match insert_taps(
+        design,
+        tech,
+        &mut widths,
+        &mut occupied,
+        origin_x,
+        origin_y,
+        0,
+    )? {
         Some(needed) => sites.max(needed),
         None => sites,
     };
@@ -496,6 +520,7 @@ fn insert_taps(
     occupied: &mut [Vec<(u32, u32)>],
     origin_x: Dbu,
     origin_y: Dbu,
+    first_row: u32,
 ) -> Result<Option<u32>, GenError> {
     let Some(tap) = tech.stdcells.tap.as_ref() else {
         return Ok(None);
@@ -515,12 +540,14 @@ fn insert_taps(
         let Some(loc) = inst.loc else {
             continue;
         };
-        let row = ((loc.y - origin_y) / row_h) as usize;
+        let row = (loc.y - origin_y).div_euclid(row_h);
+        let relative = row - i64::from(first_row);
+        if relative < 0 || relative >= rows.len() as i64 {
+            continue;
+        }
         let at = ((loc.x - origin_x) / site) as u32;
         let w = widths.of(&inst.cell)?;
-        rows.get_mut(row)
-            .ok_or_else(|| GenError::Internal(format!("{} is above the rows", inst.name)))?
-            .push((at, w, i));
+        rows[relative as usize].push((at, w, i));
     }
     // Per row: the taps, the end of the last cell or tap, and the first site no tap covers.
     let mut state: Vec<(Vec<u32>, u32, u32)> = Vec::with_capacity(rows.len());
@@ -584,6 +611,7 @@ fn insert_taps(
         }
     }
     for (row, (taps, _, _)) in state.iter().enumerate() {
+        let row = row as u32 + first_row;
         for (k, at) in taps.iter().enumerate() {
             let id = design.insts.len();
             design.inst(
@@ -595,7 +623,7 @@ fn insert_taps(
             design.insts[id].loc = Some(Loc {
                 x: origin_x + *at as Dbu * site,
                 y: origin_y + row as Dbu * row_h,
-                orient: Floorplan::row_orient(row as u32),
+                orient: Floorplan::row_orient(row),
             });
         }
     }
@@ -695,6 +723,7 @@ pub fn place_sram(
         .geometry(sram.rows, sram.array_columns())
         .map_err(|e| GenError::Tech(e.to_string()))?;
     let shape = PortShape {
+        row_spines: sram.row_spines.len() as u32,
         width: sram.width,
         mux: sram.mux,
         columns: sram.columns,
@@ -729,9 +758,10 @@ pub fn place_port(
 ) -> Result<Floorplan, GenError> {
     let site = tech.stdcells.site_width;
     let row_h = tech.stdcells.row_height;
-    if site != tech.grid.pitch_x || row_h % tech.grid.pitch_y != 0 {
+    if tech.grid.pitch_x % site != 0 || row_h % tech.grid.pitch_y != 0 {
         return Err(GenError::Tech(
-            "the routing grid must match the placement site and divide the row height".into(),
+            "the routing grid must be a multiple of the placement site and divide the row height"
+                .into(),
         ));
     }
     let outline = geometry.outline;
@@ -760,7 +790,9 @@ pub fn place_port(
     }
 
     // ---- the rows left of the array -------------------------------------------------------------
-    let gap_y = ARRAY_GAP_TRACKS * tech.grid.pitch_y;
+    let imported_metal = tech.stdcells.power_rail_layer.is_some();
+    let gap_tracks = if imported_metal { 16 } else { ARRAY_GAP_TRACKS };
+    let gap_y = gap_tracks * tech.grid.pitch_y;
     // Alone, the rows reach the top of the array. A port that shares the array ends on
     // the last track that is clear of its top, and its rows end a margin below that.
     let py = tech.grid.pitch_y;
@@ -787,15 +819,25 @@ pub fn place_port(
             periphery_items.push((i, preferred, widths.of(&design.insts[i].cell)?));
         }
     }
-    let periphery_total: u32 = periphery_items.iter().map(|c| c.2).sum();
+    // Banked decoders use the tracks over the rows for local fanout. Leave two sites
+    // between adjacent gates so their pin breakouts can reach different tracks.
+    let padding = if shape.row_spines > 0 || imported_metal {
+        2
+    } else {
+        0
+    };
+    let periphery_total: u32 = periphery_items.iter().map(|c| c.2 + padding).sum();
     let mut periphery_w = periphery_items
         .iter()
-        .map(|c| c.2)
+        .map(|c| c.2 + padding)
         .max()
         .unwrap_or(0)
         .max(periphery_total.div_ceil(upper_rows))
         .max(4);
-    let wanted: Vec<(u32, u32)> = periphery_items.iter().map(|c| (c.1, c.2)).collect();
+    let wanted: Vec<(u32, u32)> = periphery_items
+        .iter()
+        .map(|c| (c.1, c.2 + padding))
+        .collect();
     let periphery_rows = loop {
         if let Some(a) = pack_rows(&wanted, upper_rows, periphery_w) {
             break a;
@@ -808,8 +850,14 @@ pub fn place_port(
 
     // ---- x of the array and of the bit zones ----------------------------------------------------
     let origin_x = MARGIN_X_TRACKS * tech.grid.pitch_x;
-    let origin_y = MARGIN_BOTTOM_TRACKS * tech.grid.pitch_y;
-    let mut array_x = origin_x + (periphery_w + ARRAY_GAP_SITES) as Dbu * site - outline.x0;
+    let origin_y = row_origin_y(tech);
+    let spine_pitch = tech.routing.get(3).map_or(1, |layer| layer.track_stride);
+    // Leave vertical tracks beside the array for shared decoder and control nets.
+    // Standard cells that use the first routing layer leave fewer such tracks above their rows.
+    let side_tracks = if imported_metal { 24 } else { 0 };
+    let channel_w = ARRAY_GAP_SITES
+        + (shape.row_spines + side_tracks) * spine_pitch * (tech.grid.pitch_x / site) as u32;
+    let mut array_x = origin_x + (periphery_w + channel_w) as Dbu * site - outline.x0;
     let mut shift = 0;
     if let Frame::Shared {
         align_x: Some(wanted),
@@ -819,7 +867,7 @@ pub fn place_port(
         array_x += shift;
     }
     let array_sites = ((outline.width() + shift + site - 1) / site) as u32 + ARRAY_RIGHT_SITES;
-    let sites = periphery_w + ARRAY_GAP_SITES + array_sites;
+    let mut sites = periphery_w + channel_w + array_sites;
     let half_column = kit.block_pitch[0] / (2 * kit.block_columns as Dbu);
     let zone_of = |first: u32, count: u32| -> (u32, u32) {
         let lines = geometry.bitlines[first as usize..(first + count) as usize]
@@ -853,7 +901,11 @@ pub fn place_port(
     // a port that sees the array turned run from the right; sorted by where they want to
     // be (a stable sort: a port that sees the array as it stands keeps its order).
     bottom_cells.sort_by_key(|c| c.1);
-    let bottom_items: Vec<(u32, u32)> = bottom_cells.iter().map(|c| (c.1, c.2)).collect();
+    let bottom_padding = if imported_metal { 6 } else { 0 };
+    let bottom_items: Vec<(u32, u32)> = bottom_cells
+        .iter()
+        .map(|c| (c.1, c.2 + bottom_padding))
+        .collect();
     let Some(needed) =
         (1..=MAX_BOTTOM_ROWS).find(|r| pack_bottom(&bottom_items, sites, *r).is_some())
     else {
@@ -881,13 +933,33 @@ pub fn place_port(
     // The row periphery is packed against the array: drivers next to their word lines.
     let mut used = vec![0u32; upper_rows as usize];
     for (&(_, _, w), &row) in periphery_items.iter().zip(&periphery_rows) {
-        used[row as usize] += w;
+        used[row as usize] += w + padding;
     }
     let mut cursor: Vec<u32> = used.iter().map(|u| periphery_w - u).collect();
     for (&(i, _, w), &row) in periphery_items.iter().zip(&periphery_rows) {
         put(design, i, bottom_rows + row, cursor[row as usize], w);
-        cursor[row as usize] += w;
+        cursor[row as usize] += w + padding;
     }
+    let (bottom, upper) = occupied.split_at_mut(bottom_rows as usize);
+    let bottom_sites = insert_taps(design, tech, &mut widths, bottom, origin_x, origin_y, 0)?;
+    if let Some(upper_sites) = insert_taps(
+        design,
+        tech,
+        &mut widths,
+        upper,
+        origin_x,
+        origin_y,
+        bottom_rows,
+    )? {
+        let added = upper_sites.saturating_sub(periphery_w);
+        periphery_w += added;
+        array_x += Dbu::from(added) * site;
+        sites += added;
+        for (start, _) in &mut bit_zones {
+            *start += added;
+        }
+    }
+    sites = sites.max(bottom_sites.unwrap_or(0));
     let fillers = fill_rows(
         design,
         tech,

@@ -74,12 +74,12 @@ Full 10-macro OOD table and per-corner parity deltas: [Benchmarks & Verification
 | Crate | Responsibility |
 | --- | --- |
 | `rustsram-spec` | Declarative TOML memory specs (`1rw`, `2rw`, `NrMw`, bit/byte masks, mux, chip enable), SHA-256 release manifests, and `rusteda.v1` JSON schemas. |
-| `rustsram-tech` | Pinned IHP SG13G2 technology rules, metal/via stacks, integer-nanometer geometry primitives, and 43-file PDK SHA-256 binding check. |
+| `rustsram-tech` | Pinned IHP SG13G2, SKY130A HD, and GF180MCU D 7T 5V0 technology rules, metal/via stacks, integer geometry, and PDK SHA-256 binding checks. |
 | `rustsram-cells` | PDK standard-cell & SRAM bitcell kit ingestion, parametric GDSII device generator, and drawn periphery cells (`rs_pm`, `rs_rm`, `rs_sa`, `rs_rep4`, `rs_rep8`). |
 | `rustsram-gen` | Architectural netlist synthesis, array/periphery floorplanning & placement, negotiation-based multi-layer detailed router, and power-grid generation. |
 | `rustsram-views` | Hierarchical GDSII streamout, abstract LEF with exact pin/OBS geometry, SPICE/CDL netlists, and behavioural + gate-level Verilog emission. |
-| `rustsram-char` | `ngspice` characterization engine generating `typ` / `slow` / `fast` NLDM Liberty files (setup/hold, clock-to-Q, dynamic energy, leakage, pin capacitance). |
-| `rustsram-verify` | Automated adversarial verification harness: KLayout DRC (`main`, `maximal`, `antenna`, `density`), strict-port LVS, Magic extraction, Icarus Verilog equivalence, and defect-control injection. |
+| `rustsram-char` | Post-layout characterization with RustSpice or ngspice, generating `typ` / `slow` / `fast` NLDM Liberty and measuring periphery drive candidates against timing budgets. |
+| `rustsram-verify` | Native RustDRC, RustLVS, RustRCX, RustSim, and RustSpice integration, with defect-control injection and a referee backend for the PDK tools. |
 | `rustsram-cli` | Unified `rustsram` CLI (`init`, `compile`, `verify`, `characterise`, `release`, `status`) on `rusteda-workspace`. |
 
 See [Architecture](docs/architecture.md), [Drawn Periphery](docs/drawn-periphery.md), and [CLI & Workspace Guide](docs/cli.md).
@@ -88,7 +88,7 @@ See [Architecture](docs/architecture.md), [Drawn Periphery](docs/drawn-periphery
 
 ## Quick Start
 
-Requires Rust `1.100.0`, an installed IHP SG13G2 PDK (`RUSTSRAM_PDK_ROOT`), and for verification/characterization: `klayout`, `magic`, `ngspice`, and `iverilog`.
+The example uses Rust `1.100.0` and an installed IHP SG13G2 PDK (`RUSTSRAM_PDK_ROOT`). The default referee backend uses `klayout`, `magic`, `ngspice`, and `iverilog`. Select `--backend native` on `verify` or `characterize` to use the RustEDA tools on `PATH`.
 
 ```sh
 # Build the release CLI
@@ -114,9 +114,9 @@ cargo test --workspace
 
 ## Honest Scope & Known Limits
 
-- **PDK scope**: Production compilation, verification, and release gates target **IHP SG13G2**. An early GF180MCU 7T 5V0 tech binding (`tech/gf180mcu-7t5v0.toml`) is parked and unverified.
-- **Large-macro limits**: Untied whole-macro SPICE energy remains `unverified` for `1P 4096×16` and `2P 1024×32`, and full SPICE timing/energy remain `unverified` for `2048×64` and `8192×32`. `2048×64` (131 kbit) compiles cleanly in `45.1 s` (`−5.0%` area vs. prebuilt) and passes DRC `main`, `antenna`, and `density`, but KLayout deep-mode `sg13g2_maximal.drc` stalled on the 131k-bit array. `8192×32` routes with standard-cell periphery at mux 16 (`−1.4%` area vs. prebuilt) but currently fails routing with drawn periphery at mux 8 due to row-decoder congestion.
-- **Not foundry silicon signoff**: Verification uses open-source IHP KLayout decks, Magic extraction, `ngspice` (PSP103), and Icarus Verilog without silicon tapeout qualification.
+- **PDK scope**. IHP SG13G2 is the established release target. SKY130A HD and GF180MCU D 7T 5V0 have built-in technology bindings. The opt-in `phase9` tests track signoff and Liberty parity across the installed tools and PDKs.
+- **Large macros**. The drawn 8192×32 mux-8 generator uses banked row decoding and shared address spines. Its compile gate checks deterministic GDS, LEF, Verilog, SPICE, and CDL output and runs native main DRC. Full 2048×64 and 8192×32 SPICE timing and energy remain `unverified`, as does untied whole-macro energy for `1P 4096×16` and `2P 1024×32`.
+- **Verification scope**. Release evidence comes from the configured open-source rule decks and simulators. The checks cover layout rules, connectivity, circuit behavior, and Liberty timing.
 
 ## License
 

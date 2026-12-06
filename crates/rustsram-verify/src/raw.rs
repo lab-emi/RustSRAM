@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Waveforms of a transient analysis, read from the simulator's binary raw file.
 
-use std::fs;
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{BufRead as _, BufReader, Read as _};
 use std::path::Path;
 
 /// Largest raw file that is read (bytes).
@@ -23,32 +25,31 @@ pub struct Waveforms {
     pub data: Vec<Vec<f64>>,
 }
 
-impl Waveforms {
-    /// Reads a binary raw file with one real plot.
-    pub fn read(path: &Path) -> Result<Self, RawError> {
-        let size = fs::metadata(path)
-            .map_err(|e| RawError(format!("{}: {e}", path.display())))?
-            .len();
-        if size > MAX_RAW_BYTES {
-            return Err(RawError(format!(
-                "{} is larger than {MAX_RAW_BYTES} bytes",
-                path.display()
-            )));
-        }
-        let bytes = fs::read(path).map_err(|e| RawError(format!("{}: {e}", path.display())))?;
-        Self::parse(&bytes)
+fn read_bytes(path: &Path) -> Result<Vec<u8>, RawError> {
+    let size = fs::metadata(path)
+        .map_err(|e| RawError(format!("{}: {e}", path.display())))?
+        .len();
+    if size > MAX_RAW_BYTES {
+        return Err(RawError(format!(
+            "{} is larger than {MAX_RAW_BYTES} bytes",
+            path.display()
+        )));
     }
+    fs::read(path).map_err(|e| RawError(format!("{}: {e}", path.display())))
+}
 
-    /// Parses the content of a binary raw file.
-    pub fn parse(bytes: &[u8]) -> Result<Self, RawError> {
-        let marker = b"Binary:\n";
-        let at = bytes
-            .windows(marker.len())
-            .position(|w| w == marker)
-            .ok_or_else(|| RawError("no binary section".into()))?;
+const BINARY_MARKER: &[u8] = b"Binary:\n";
+const MAX_HEADER_BYTES: usize = 8 << 20;
+
+struct Header {
+    names: Vec<String>,
+    points: usize,
+}
+
+impl Header {
+    fn parse(bytes: &[u8]) -> Result<Self, RawError> {
         let header =
-            std::str::from_utf8(&bytes[..at]).map_err(|_| RawError("header is not text".into()))?;
-        let body = &bytes[at + marker.len()..];
+            std::str::from_utf8(bytes).map_err(|_| RawError("header is not text".into()))?;
         let (mut variables, mut points, mut real) = (None, None, false);
         let mut names = Vec::new();
         let mut in_variables = false;
@@ -73,28 +74,213 @@ impl Waveforms {
         if !real {
             return Err(RawError("not a real-valued plot".into()));
         }
-        if names.len() != variables || variables < 2 || names[0] != "time" {
+        if names.len() != variables || variables == 0 || points == 0 {
             return Err(RawError(format!(
-                "{} variable names for {variables} variables, the first of which must be time",
+                "{} variable names for {variables} variables and {points} points",
                 names.len()
             )));
         }
-        let need = variables
-            .checked_mul(points)
+        Ok(Self { names, points })
+    }
+
+    fn bytes(&self, variables: usize) -> Result<usize, RawError> {
+        variables
+            .checked_mul(self.points)
             .and_then(|n| n.checked_mul(8))
-            .ok_or_else(|| RawError("size overflow".into()))?;
+            .ok_or_else(|| RawError("size overflow".into()))
+    }
+}
+
+struct Plot<'a> {
+    header: Header,
+    body: &'a [u8],
+}
+
+impl<'a> Plot<'a> {
+    fn parse(bytes: &'a [u8]) -> Result<Self, RawError> {
+        let at = bytes
+            .windows(BINARY_MARKER.len())
+            .position(|w| w == BINARY_MARKER)
+            .ok_or_else(|| RawError("no binary section".into()))?;
+        let header = Header::parse(&bytes[..at])?;
+        let body = &bytes[at + BINARY_MARKER.len()..];
+        let need = header.bytes(header.names.len())?;
         if body.len() < need {
             return Err(RawError(format!(
                 "{} data bytes, {need} expected: the run did not finish",
                 body.len()
             )));
         }
-        let mut time = Vec::with_capacity(points);
-        let mut data = vec![Vec::with_capacity(points); variables - 1];
-        for p in 0..points {
+        Ok(Self {
+            header,
+            body: &body[..need],
+        })
+    }
+
+    fn at(&self, point: usize, var: usize) -> f64 {
+        raw_value(self.body, point * self.header.names.len() + var)
+    }
+}
+
+fn raw_value(bytes: &[u8], var: usize) -> f64 {
+    let offset = var * 8;
+    f64::from_le_bytes(bytes[offset..offset + 8].try_into().expect("eight bytes"))
+}
+
+/// One operating point from a binary raw file.
+#[derive(Debug)]
+pub struct OperatingPoint(BTreeMap<String, f64>);
+
+impl OperatingPoint {
+    /// Reads one operating point with finite real data.
+    pub fn read(path: &Path) -> Result<Self, RawError> {
+        let bytes = read_bytes(path)?;
+        let plot = Plot::parse(&bytes)?;
+        if plot.header.points != 1 || plot.header.names[0] == "time" {
+            return Err(RawError("expected one operating point".into()));
+        }
+        let mut values = BTreeMap::new();
+        for (i, name) in plot.header.names.iter().enumerate() {
+            let value = plot.at(0, i);
+            if !value.is_finite() || values.insert(name.clone(), value).is_some() {
+                return Err(RawError(format!(
+                    "invalid operating point value for {name}"
+                )));
+            }
+        }
+        Ok(Self(values))
+    }
+
+    /// Returns the voltage or branch current named by the deck.
+    pub fn value(&self, name: &str) -> Result<f64, RawError> {
+        self.0
+            .get(&name.to_ascii_lowercase())
+            .copied()
+            .ok_or_else(|| RawError(format!("no operating point value for {name}")))
+    }
+}
+
+impl Waveforms {
+    /// Reads a binary raw file with one real plot.
+    pub fn read(path: &Path) -> Result<Self, RawError> {
+        Self::parse(&read_bytes(path)?)
+    }
+
+    /// Streams a raw file and retains only the variables requested in the deck.
+    pub(crate) fn read_selected(
+        path: &Path,
+        saved: &[String],
+        max_bytes: u64,
+    ) -> Result<Self, RawError> {
+        if saved.is_empty() {
+            return Self::read(path);
+        }
+        let io = |e| RawError(format!("{}: {e}", path.display()));
+        let file = File::open(path).map_err(io)?;
+        let size = file.metadata().map_err(io)?.len();
+        if size > max_bytes {
+            return Err(RawError(format!(
+                "{} is larger than {max_bytes} bytes",
+                path.display()
+            )));
+        }
+        let mut reader = BufReader::with_capacity(256 << 10, file);
+        let mut header = Vec::new();
+        loop {
+            let start = header.len();
+            let remaining = (MAX_HEADER_BYTES - start) as u64;
+            if reader
+                .by_ref()
+                .take(remaining)
+                .read_until(b'\n', &mut header)
+                .map_err(io)?
+                == 0
+            {
+                return Err(RawError(
+                    "no binary section within the raw header limit".into(),
+                ));
+            }
+            if &header[start..] == BINARY_MARKER {
+                break;
+            }
+        }
+        let header_size = header.len() as u64;
+        let header = Header::parse(&header)?;
+        if header.names[0] != "time" {
+            return Err(RawError("the first transient variable must be time".into()));
+        }
+        let expected = header.bytes(header.names.len())? as u64;
+        if size - header_size < expected || header.bytes(saved.len() + 1)? as u64 > MAX_RAW_BYTES {
+            return Err(RawError(
+                "truncated raw file or requested waveforms exceed the memory limit".into(),
+            ));
+        }
+        let indices: BTreeMap<_, _> = header
+            .names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| (name.as_str(), i))
+            .collect();
+        let columns = saved
+            .iter()
+            .map(|name| {
+                indices
+                    .get(name.as_str())
+                    .copied()
+                    .ok_or_else(|| RawError(format!("missing waveform {name}")))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut row = vec![0_u8; header.names.len() * 8];
+        let mut time = Vec::with_capacity(header.points);
+        let mut data = columns
+            .iter()
+            .map(|_| Vec::with_capacity(header.points))
+            .collect::<Vec<_>>();
+        for _ in 0..header.points {
+            reader.read_exact(&mut row).map_err(io)?;
+            let t = raw_value(&row, 0);
+            if !t.is_finite() || time.last().is_some_and(|last| t < *last) {
+                return Err(RawError("non-finite or non-monotonic time".into()));
+            }
+            time.push(t);
+            for (&col, vector) in columns.iter().zip(&mut data) {
+                let value = raw_value(&row, col);
+                if !value.is_finite() {
+                    return Err(RawError(format!(
+                        "non-finite sample of {}",
+                        header.names[col]
+                    )));
+                }
+                vector.push(value);
+            }
+        }
+        Ok(Self {
+            names: saved.to_vec(),
+            time,
+            data,
+        })
+    }
+
+    /// Parses the content of a binary raw file.
+    pub fn parse(bytes: &[u8]) -> Result<Self, RawError> {
+        let plot = Plot::parse(bytes)?;
+        let variables = plot.header.names.len();
+        if variables < 2 || plot.header.names[0] != "time" {
+            return Err(RawError("the first transient variable must be time".into()));
+        }
+        let mut time = Vec::with_capacity(plot.header.points);
+        let mut data = (1..variables)
+            .map(|_| Vec::with_capacity(plot.header.points))
+            .collect::<Vec<_>>();
+        for p in 0..plot.header.points {
             for v in 0..variables {
-                let o = (p * variables + v) * 8;
-                let x = f64::from_le_bytes(body[o..o + 8].try_into().expect("eight bytes"));
+                let x = plot.at(p, v);
+                if !x.is_finite() {
+                    return Err(RawError(format!(
+                        "non-finite sample of {}",
+                        plot.header.names[v]
+                    )));
+                }
                 if v == 0 {
                     time.push(x);
                 } else {
@@ -105,7 +291,7 @@ impl Waveforms {
         if time.windows(2).any(|w| w[1] < w[0]) {
             return Err(RawError("time is not monotonic".into()));
         }
-        names.remove(0);
+        let names = plot.header.names.into_iter().skip(1).collect();
         Ok(Self { names, time, data })
     }
 

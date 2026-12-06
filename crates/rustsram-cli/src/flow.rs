@@ -14,8 +14,9 @@ use rustsram_spec::CheckStatus;
 use rustsram_spec::manifest::{FileRecord, PdkRecord};
 use rustsram_spec::{CheckRecord, Manifest, MemorySpec, Product};
 use rustsram_tech::{Tech, sha256_bytes};
+use rustsram_verify::native::Backend;
 use rustsram_verify::reduce::Reduction;
-use rustsram_verify::{circuit, gates, logic, tools};
+use rustsram_verify::{circuit, gates, logic, native, tools};
 
 /// A compiled macro with its views.
 #[derive(Debug)]
@@ -126,6 +127,8 @@ pub fn compile_with(
     metrics.insert("routing_rounds".to_string(), layout.stats.iterations as f64);
     metrics.insert("routing_layers".to_string(), layout.stats.layers as f64);
     metrics.insert("routing_cuts".to_string(), layout.cuts.len() as f64);
+    metrics.insert("routing_failures".to_string(), 0.0);
+    metrics.insert("gds_bytes".to_string(), views["gds"].len() as f64);
     let wire_um: f64 = layout
         .wires
         .iter()
@@ -179,6 +182,8 @@ pub struct Verified {
 /// What `verify` runs.
 #[derive(Clone, Copy, Debug)]
 pub struct VerifyOptions {
+    /// Implementation of the physical and electrical checks.
+    pub backend: Backend,
     /// Threads of a deck run, and simulator runs at a time.
     pub threads: u32,
     /// Random cycles of the gate-level comparison with the Verilog model.
@@ -250,21 +255,27 @@ pub fn verify(
     // absolute path.
     let work = &fs::canonicalize(work).map_err(io)?;
     let m = &compiled.layout;
-    let mut checks = gates::physical_gates(
-        m,
-        tech,
-        cells,
-        pdk_root,
-        &views_dir.join(&compiled.names["gds"]),
-        &views_dir.join(&compiled.names["cdl"]),
-        work,
-        &work.join("physical"),
-        threads,
-    );
+    let setup;
+    let tech = if options.backend == Backend::Native {
+        setup = native::technology(tech).map_err(FlowError::Unsupported)?;
+        &setup
+    } else {
+        tech
+    };
+    let gds = views_dir.join(&compiled.names["gds"]);
+    let cdl = views_dir.join(&compiled.names["cdl"]);
+    let physical = work.join("physical");
+    let mut checks = if options.backend == Backend::Native {
+        native::physical_gates(m, tech, cells, &gds, &cdl, work, &physical, threads)
+    } else {
+        gates::physical_gates(
+            m, tech, cells, pdk_root, &gds, &cdl, work, &physical, threads,
+        )
+    };
     // The netlist the layout was checked against, simulated against the Verilog model.
     let mut gate_design = m.design.clone();
     gate_design.insts.retain(|i| !i.pins.is_empty());
-    let mut model = logic::check(
+    let mut model = logic::check_with_backend(
         spec,
         &gate_design,
         tech,
@@ -272,6 +283,7 @@ pub fn verify(
         pdk_root,
         &work.join("logic"),
         cycles,
+        options.backend,
     );
     model.scope.insert(
         "claim".into(),
@@ -297,9 +309,13 @@ pub fn verify(
                 Product::Regfile => tech.simulation.regfile_period_ps,
                 Product::Sram => tech.simulation.sram_period_ps,
             }),
-            mismatch_samples: options
-                .mismatch_samples
-                .unwrap_or(tech.simulation.mismatch_samples),
+            mismatch_samples: options.mismatch_samples.unwrap_or_else(|| {
+                if options.backend == Backend::Native {
+                    0
+                } else {
+                    tech.simulation.mismatch_samples
+                }
+            }),
             threads,
             every_word: options.every_word
                 || spec.words <= circuit::CircuitOptions::EVERY_WORD_LIMIT,
@@ -337,7 +353,7 @@ pub fn verify(
             &gate_design,
             tech,
             pdk_root,
-            &views_dir.join(&compiled.names["gds"]),
+            &gds,
             probe,
             work,
             &work.join("circuit"),
@@ -358,6 +374,14 @@ pub fn verify(
             .entry((*name).to_string())
             .or_insert_with(|| CheckRecord::unverified("not implemented for this product yet"));
     }
+    if options.backend == Backend::Native {
+        for record in checks.values_mut() {
+            record
+                .scope
+                .insert("backend".into(), options.backend.name().into());
+            record.values.insert("legacy_tool_calls".into(), 0.0);
+        }
+    }
     // Evidence: every file a record names, copied next to the records.
     let mut copied = Vec::new();
     for record in checks.values() {
@@ -372,13 +396,27 @@ pub fn verify(
         }
     }
     let mut tool_versions = BTreeMap::new();
-    for (tool, args) in [
-        (tech.checks.tool.as_str(), ["-v"]),
-        ("iverilog", ["-V"]),
-        (tech.simulation.tool.as_str(), ["-v"]),
-        (tech.extract.tool.as_str(), ["--version"]),
-    ] {
-        if let Ok(v) = tools::version(tool, &args) {
+    let tools: Vec<(&str, &str)> = if options.backend == Backend::Native {
+        let mut native = vec![
+            (native::RCX, "--version"),
+            (native::DRC, "--version"),
+            (native::LVS, "--version"),
+            (native::SIM, "--version"),
+        ];
+        if options.circuit {
+            native.push((native::SPICE, "--version"));
+        }
+        native
+    } else {
+        vec![
+            (&tech.checks.tool, "-v"),
+            ("iverilog", "-V"),
+            (&tech.simulation.tool, "-v"),
+            (&tech.extract.tool, "--version"),
+        ]
+    };
+    for (tool, flag) in tools {
+        if let Ok(v) = tools::version(tool, &[flag]) {
             tool_versions.insert(tool.to_string(), v);
         }
     }
@@ -734,6 +772,8 @@ fn model_agreement(
 /// What `characterize` runs.
 #[derive(Clone, Copy, Debug)]
 pub struct CharacterizeOptions {
+    /// Implementation of extraction and simulation.
+    pub backend: Backend,
     /// Corners simulated at a time.
     pub threads: u32,
     /// Clock period of the runs in picoseconds; the technology's default when `None`.
@@ -775,10 +815,60 @@ pub fn characterize(
     work: &Path,
     options: CharacterizeOptions,
 ) -> Result<Characterised, FlowError> {
+    characterize_impl(
+        spec, compiled, tech, cells, pdk_root, views_dir, work, options, false,
+    )
+    .map(|(native, _)| native)
+}
+
+/// Runs both simulators on the same extracted and reduced SRAM netlist. Each transient
+/// uses the same stimulus, options expressible in both tools, and DUT SPICE files.
+pub fn characterize_same_extraction(
+    spec: &MemorySpec,
+    compiled: &Compiled,
+    tech: &Tech,
+    cells: &LeafLibrary,
+    pdk_root: &Path,
+    views_dir: &Path,
+    work: &Path,
+    mut options: CharacterizeOptions,
+) -> Result<(Characterised, Characterised), FlowError> {
+    if spec.product != Product::Sram {
+        return Err(FlowError::Unsupported(
+            "timing parity is an SRAM gate".into(),
+        ));
+    }
+    options.backend = Backend::Native;
+    options.critical_path = Some(true);
+    let (native, reference) = characterize_impl(
+        spec, compiled, tech, cells, pdk_root, views_dir, work, options, true,
+    )?;
+    Ok((native, reference.expect("a reference run was requested")))
+}
+
+fn characterize_impl(
+    spec: &MemorySpec,
+    compiled: &Compiled,
+    tech: &Tech,
+    cells: &LeafLibrary,
+    pdk_root: &Path,
+    views_dir: &Path,
+    work: &Path,
+    options: CharacterizeOptions,
+    reference: bool,
+) -> Result<(Characterised, Option<Characterised>), FlowError> {
+    let setup;
+    let tech = if options.backend == Backend::Native {
+        setup = native::technology(tech).map_err(FlowError::Unsupported)?;
+        &setup
+    } else {
+        tech
+    };
     if spec.product != Product::Sram {
         return characterize_regfile(
             spec, compiled, tech, cells, pdk_root, views_dir, work, options,
-        );
+        )
+        .map(|result| (result, None));
     }
     let io = |e: std::io::Error| FlowError::Failed(e.to_string());
     let failed = |e: String| FlowError::Failed(e);
@@ -856,8 +946,39 @@ pub fn characterize(
         dir: &work.join("runs"),
         limits,
     };
-    let corners: Vec<&rustsram_tech::Corner> =
-        tech.corners.iter().filter(|c| c.timing_view).collect();
+    let path = probe.reduction.as_ref().map(|r| r.description.as_str());
+    let result = characterize_sram_corners(&inputs, options.threads, options.backend, path)?;
+    let reference = if reference {
+        let mut tech = tech.clone();
+        tech.simulation.tool = "ngspice".into();
+        if let Some(native_osdi) = &tech.models.native_osdi {
+            tech.models.osdi.retain(|model| native_osdi.contains(model));
+        }
+        let inputs = rustsram_char::sram::Inputs {
+            tech: &tech,
+            dir: &work.join("ngspice-reference"),
+            ..inputs
+        };
+        Some(characterize_sram_corners(
+            &inputs,
+            options.threads,
+            Backend::Referee,
+            path,
+        )?)
+    } else {
+        None
+    };
+    Ok((result, reference))
+}
+
+fn characterize_sram_corners(
+    inputs: &rustsram_char::sram::Inputs<'_>,
+    threads: u32,
+    backend: Backend,
+    critical_path: Option<&str>,
+) -> Result<Characterised, FlowError> {
+    let tech = inputs.tech;
+    let corners: Vec<_> = tech.corners.iter().filter(|c| c.timing_view).collect();
     if corners.is_empty() {
         return Err(FlowError::Unsupported(format!(
             "{}: no corner has a timing view",
@@ -865,12 +986,11 @@ pub fn characterize(
         )));
     }
     let mut results = Vec::with_capacity(corners.len());
-    for batch in corners.chunks(options.threads.max(1) as usize) {
+    for batch in corners.chunks(threads.max(1) as usize) {
         let batch_results: Vec<_> = std::thread::scope(|scope| {
             let handles: Vec<_> = batch
                 .iter()
                 .map(|corner| {
-                    let inputs = &inputs;
                     scope.spawn(move || rustsram_char::sram::characterise(inputs, corner))
                 })
                 .collect();
@@ -885,7 +1005,7 @@ pub fn characterize(
     let mut measured = BTreeMap::new();
     let mut files = BTreeMap::new();
     for (corner, result) in corners.iter().zip(results) {
-        let (view, run) = result.map_err(|e| failed(format!("{}: {e}", corner.name)))?;
+        let (view, run) = result.map_err(|e| FlowError::Failed(format!("{}: {e}", corner.name)))?;
         files.insert(
             format!("{}.lib", view.library_name()),
             view.to_liberty().into_bytes(),
@@ -895,11 +1015,7 @@ pub fn characterize(
     }
     files.insert(
         CHARACTERISATION_FILE.to_string(),
-        stored_characterisation(
-            &views,
-            &measured,
-            probe.reduction.as_ref().map(|r| r.description.as_str()),
-        )?,
+        stored_characterisation(&views, &measured, critical_path, backend)?,
     );
     Ok(Characterised { views, files })
 }
@@ -910,14 +1026,20 @@ fn stored_characterisation<M: serde::Serialize>(
     views: &[Characterisation],
     measured: &BTreeMap<String, M>,
     critical_path: Option<&str>,
+    backend: Backend,
 ) -> Result<Vec<u8>, FlowError> {
     #[derive(serde::Serialize)]
     struct Stored<'a, M> {
+        backend: Backend,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        legacy_tool_calls: Option<u32>,
         views: &'a [Characterisation],
         measured: &'a BTreeMap<String, M>,
         critical_path: Option<&'a str>,
     }
     let mut json = serde_json::to_string_pretty(&Stored {
+        backend,
+        legacy_tool_calls: backend.legacy_tool_calls(),
         views,
         measured,
         critical_path,
@@ -1039,7 +1161,7 @@ fn characterize_regfile(
     }
     files.insert(
         CHARACTERISATION_FILE.to_string(),
-        stored_characterisation(&views, &measured, None)?,
+        stored_characterisation(&views, &measured, None, options.backend)?,
     );
     Ok(Characterised { views, files })
 }

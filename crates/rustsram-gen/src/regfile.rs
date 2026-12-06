@@ -118,6 +118,15 @@ impl Builder<'_> {
         name: &str,
         conns: &[(&str, NetId)],
     ) -> Result<(), GenError> {
+        if role == "tielo" && self.tech.stdcells.invert_tie_high {
+            let [("y", out)] = conns else {
+                return Err(GenError::Tech("tielo has one output pin y".into()));
+            };
+            let tag = format!("{name}_hi");
+            let high = self.named(&tag);
+            self.cell("tiehi", zone, &tag, &[("y", high)])?;
+            return self.cell("inv", zone, name, &[("a", high), ("y", *out)]);
+        }
         let binding = self
             .tech
             .role(role)
@@ -129,7 +138,13 @@ impl Builder<'_> {
                     "role {role} has no pin {role_pin} in the description"
                 ))
             })?;
-            pins.push((pin.clone(), *net));
+            let pin = pin.clone();
+            let net = if binding.inverted_inputs.iter().any(|p| p == role_pin) {
+                self.inv(zone, &format!("{name}_{role_pin}_inv"), *net)?
+            } else {
+                *net
+            };
+            pins.push((pin, net));
         }
         if pins.len() != binding.pins.len() {
             return Err(GenError::Tech(format!(
@@ -169,13 +184,12 @@ impl Builder<'_> {
             );
             pins.push((pin, net));
         }
-        let _ = &cell;
-        self.d.inst(
-            format!("u_{}{name}", self.prefix),
-            &binding.cell.clone(),
-            zone,
-            pins,
-        );
+        for pin in &binding.unused_outputs {
+            let net = self.named(&format!("{name}_unused_{}", pin.to_lowercase()));
+            pins.push((pin.clone(), net));
+        }
+        self.d
+            .inst(format!("u_{}{name}", self.prefix), &cell, zone, pins);
         Ok(())
     }
 

@@ -18,11 +18,15 @@ use rusteda_workspace::{
 };
 use rustsram_cells::LeafLibrary;
 use rustsram_char::model::Characterisation;
+use rustsram_char::sizing::{self, Targets, Timing};
 use rustsram_cli::flow::{self, Compiled};
+use rustsram_gen::sram::SramOptions;
 use rustsram_spec::{CheckRecord, CheckStatus, Manifest, MemorySpec};
 use rustsram_tech::Tech;
+use rustsram_verify::native::Backend;
 
 const TOOL: &str = "rustsram";
+const SRAM_OPTIONS_FILE: &str = "sram-options.json";
 
 #[derive(Parser, Debug)]
 #[command(
@@ -76,6 +80,9 @@ enum Command {
         /// Root of the installed PDK; default: $RUSTSRAM_PDK_ROOT.
         #[arg(long)]
         pdk_root: Option<PathBuf>,
+        /// Verification backend: native (RustEDA) or referee (PDK tools).
+        #[arg(long, default_value = "referee")]
+        backend: Backend,
         /// Threads of a deck run, and circuit simulations at a time.
         #[arg(long, default_value_t = 4)]
         threads: u32,
@@ -136,6 +143,18 @@ enum Command {
         /// Root of the installed PDK; default: $RUSTSRAM_PDK_ROOT.
         #[arg(long)]
         pdk_root: Option<PathBuf>,
+        /// Extraction and simulation backend: native (RustEDA) or referee (PDK tools).
+        #[arg(long, default_value = "referee")]
+        backend: Backend,
+        /// Recompile and measure stronger periphery drivers against a timing budget.
+        #[arg(long)]
+        size_periphery: bool,
+        /// Maximum access time over the generated Liberty tables, in picoseconds.
+        #[arg(long, requires = "size_periphery")]
+        access_time_ps: Option<f64>,
+        /// Maximum output slew over the generated Liberty tables, in picoseconds.
+        #[arg(long, requires = "size_periphery")]
+        output_slew_ps: Option<f64>,
         /// Corners simulated at a time.
         #[arg(long, default_value_t = 3)]
         threads: u32,
@@ -306,6 +325,27 @@ fn load_tech(spec: &MemorySpec, tech_file: Option<&Path>) -> Result<(Tech, Strin
     Ok((tech, text))
 }
 
+fn write_compiled_views(
+    dir: &Path,
+    spec: &MemorySpec,
+    tech_text: &[u8],
+    compiled: &Compiled,
+    options: Option<SramOptions>,
+) -> Result<()> {
+    fs::create_dir(dir).map_err(|e| Error::io(dir, e))?;
+    for (key, bytes) in &compiled.views {
+        write(&dir.join(&compiled.names[key]), bytes)?;
+    }
+    write(&dir.join("spec.toml"), spec.to_toml().as_bytes())?;
+    write(&dir.join("tech.toml"), tech_text)?;
+    if let Some(options) = options {
+        let json =
+            serde_json::to_vec_pretty(&options).map_err(|e| Error::internal(e.to_string()))?;
+        write(&dir.join(SRAM_OPTIONS_FILE), &json)?;
+    }
+    Ok(())
+}
+
 fn compile_in(
     txn: &mut Txn,
     spec_path: &Path,
@@ -323,12 +363,7 @@ fn compile_in(
     })?;
     let table = views_table(&spec.name);
     let dir = txn.staging_path(&table)?;
-    fs::create_dir(&dir).map_err(|e| Error::io(&dir, e))?;
-    for (key, bytes) in &compiled.views {
-        write(&dir.join(&compiled.names[key]), bytes)?;
-    }
-    write(&dir.join("spec.toml"), spec.to_toml().as_bytes())?;
-    write(&dir.join("tech.toml"), tech_text.as_bytes())?;
+    write_compiled_views(&dir, &spec, tech_text.as_bytes(), &compiled, None)?;
     txn.add_dir(&table, &table, Default::default())?;
     txn.add_source(
         &table,
@@ -423,6 +458,7 @@ struct Stored {
     cells: LeafLibrary,
     compiled: Compiled,
     views_dir: PathBuf,
+    sram_options: SramOptions,
 }
 
 fn stored_macro(base: &Revision, name: &str, pdk_root: &Path) -> Result<Stored> {
@@ -438,7 +474,13 @@ fn stored_macro(base: &Revision, name: &str, pdk_root: &Path) -> Result<Stored> 
         .map_err(|e| Error::internal(e.to_string()))?;
     let cells = LeafLibrary::load_stdcells(&tech, pdk_root)
         .map_err(|e| Error::input_rejected(e.to_string()))?;
-    let compiled = flow::compile(&spec, &tech, &cells, pdk_root)
+    let sram_options = if views_dir.join(SRAM_OPTIONS_FILE).is_file() {
+        serde_json::from_str(&read(SRAM_OPTIONS_FILE)?)
+            .map_err(|e| Error::internal(e.to_string()))?
+    } else {
+        SramOptions::default()
+    };
+    let compiled = flow::compile_with(&spec, &tech, &cells, pdk_root, sram_options)
         .map_err(|e| Error::internal(e.to_string()))?;
     for (key, bytes) in &compiled.views {
         let stored = base.read_table_file(&views, &compiled.names[key])?;
@@ -456,6 +498,7 @@ fn stored_macro(base: &Revision, name: &str, pdk_root: &Path) -> Result<Stored> 
         cells,
         compiled,
         views_dir,
+        sram_options,
     })
 }
 
@@ -477,6 +520,7 @@ fn characterize_in(
     name: &str,
     pdk_root: &Path,
     options: flow::CharacterizeOptions,
+    sizing_targets: Option<Targets>,
     scratch: &Path,
 ) -> Result<(Manifest, Vec<Characterisation>)> {
     let views = views_table(name);
@@ -488,14 +532,71 @@ fn characterize_in(
         cells,
         compiled,
         views_dir,
+        sram_options,
     } = stored_macro(&base, name, pdk_root)?;
-    let done = flow::characterize(
+    if sizing_targets.is_some()
+        && (spec.product != rustsram_spec::Product::Sram || options.backend != Backend::Native)
+    {
+        return Err(Error::input_rejected(
+            "periphery sizing requires an SRAM and --backend native",
+        ));
+    }
+    let baseline = flow::characterize(
         &spec, &compiled, &tech, &cells, pdk_root, &views_dir, scratch, options,
     )
     .map_err(|e| match e {
         flow::FlowError::Unsupported(m) => Error::input_rejected(m),
         flow::FlowError::Failed(m) => Error::internal(m),
     })?;
+    let done = if let Some(targets) = sizing_targets {
+        let initial_timing = Timing::measured(&baseline.views).map_err(Error::internal)?;
+        let (sized, (candidate, mut result)) = sizing::search(
+            sram_options,
+            initial_timing,
+            (None, baseline),
+            targets,
+            |candidate, index| {
+                let dir = scratch.join(format!("size-{index}"));
+                fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                let compiled = flow::compile_with(&spec, &tech, &cells, pdk_root, candidate)
+                    .map_err(|e| e.to_string())?;
+                fs::write(dir.join(&compiled.names["gds"]), &compiled.views["gds"])
+                    .map_err(|e| e.to_string())?;
+                let measured = flow::characterize(
+                    &spec,
+                    &compiled,
+                    &tech,
+                    &cells,
+                    pdk_root,
+                    &dir,
+                    &dir.join("characterize"),
+                    options,
+                )
+                .map_err(|e| e.to_string())?;
+                Ok((
+                    Timing::measured(&measured.views)?,
+                    (Some(compiled), measured),
+                ))
+            },
+        )
+        .map_err(Error::input_rejected)?;
+        if let Some(compiled) = candidate {
+            let dir = txn.staging_path(&views)?;
+            let tech_text = base.read_table_file(&views, "tech.toml")?;
+            write_compiled_views(&dir, &spec, &tech_text, &compiled, Some(sized.options))?;
+            txn.add_dir(&views, &views, Default::default())?;
+            for (key, value) in numbers(&compiled.metrics) {
+                txn.set_summary(&views, &key, value)?;
+            }
+            manifest = flow::fresh_manifest(&spec, &tech, pdk_root, &compiled);
+        }
+        let sizing =
+            serde_json::to_vec_pretty(&sized).map_err(|e| Error::internal(e.to_string()))?;
+        result.files.insert("sizing.json".into(), sizing);
+        result
+    } else {
+        baseline
+    };
     let table = liberty_table(name);
     let dir = txn.staging_path(&table)?;
     fs::create_dir(&dir).map_err(|e| Error::io(&dir, e))?;
@@ -538,6 +639,7 @@ fn characterize(
     name: String,
     pdk: Option<PathBuf>,
     options: flow::CharacterizeOptions,
+    sizing_targets: Option<Targets>,
     scratch_root: Option<PathBuf>,
     keep_scratch: bool,
 ) -> Result<Outcome> {
@@ -553,7 +655,7 @@ fn characterize(
             std::process::id(),
             name
         ));
-    let result = characterize_in(&mut txn, &name, &pdk, options, &scratch);
+    let result = characterize_in(&mut txn, &name, &pdk, options, sizing_targets, &scratch);
     if !keep_scratch {
         let _ = fs::remove_dir_all(&scratch);
     }
@@ -583,6 +685,10 @@ fn characterize(
                 entry.insert(
                     format!("clock_to_{}_ns_max", pin.name),
                     arc.cell_rise.max().max(arc.cell_fall.max()) * 1e9,
+                );
+                entry.insert(
+                    format!("output_slew_ns.{}", pin.name),
+                    arc.rise_transition.max().max(arc.fall_transition.max()) * 1e9,
                 );
             }
             if let Some(c) = &pin.constraint {
@@ -644,6 +750,7 @@ fn verify_in(
         cells,
         compiled,
         views_dir,
+        ..
     } = stored_macro(&base, name, pdk_root)?;
     let table = checks_table(name);
     let evidence = txn.staging_path(&table)?;
@@ -879,6 +986,7 @@ fn run(cli: Cli) -> (String, Result<Outcome>) {
             base_rev,
             name,
             pdk_root,
+            backend,
             threads,
             cycles,
             circuit_cycles,
@@ -893,6 +1001,7 @@ fn run(cli: Cli) -> (String, Result<Outcome>) {
             keep_scratch,
         } => {
             let options = flow::VerifyOptions {
+                backend,
                 critical_path: match (whole_macro, critical_path) {
                     (true, _) => Some(false),
                     (_, true) => Some(true),
@@ -925,6 +1034,10 @@ fn run(cli: Cli) -> (String, Result<Outcome>) {
             base_rev,
             name,
             pdk_root,
+            backend,
+            size_periphery,
+            access_time_ps,
+            output_slew_ps,
             threads,
             period_ps,
             simulation_timeout_s,
@@ -936,6 +1049,7 @@ fn run(cli: Cli) -> (String, Result<Outcome>) {
             keep_scratch,
         } => {
             let options = flow::CharacterizeOptions {
+                backend,
                 threads,
                 period_ps,
                 simulation_timeout_s,
@@ -949,15 +1063,22 @@ fn run(cli: Cli) -> (String, Result<Outcome>) {
             };
             (
                 "rustsram characterize".into(),
-                characterize(
-                    workspace,
-                    base_rev,
-                    name,
-                    pdk_root,
-                    options,
-                    scratch,
-                    keep_scratch,
-                ),
+                size_periphery
+                    .then(|| Targets::new(access_time_ps, output_slew_ps))
+                    .transpose()
+                    .map_err(Error::usage)
+                    .and_then(|targets| {
+                        characterize(
+                            workspace,
+                            base_rev,
+                            name,
+                            pdk_root,
+                            options,
+                            targets,
+                            scratch,
+                            keep_scratch,
+                        )
+                    }),
             )
         }
         Command::Status { workspace, rev } => ("rustsram status".into(), status(workspace, rev)),
@@ -992,14 +1113,28 @@ fn main() -> ExitCode {
             return ExitCode::from(exit::REJECTED as u8);
         }
     };
+    let backend = match &cli.command {
+        Command::Verify { backend, .. } | Command::Characterize { backend, .. } => Some(*backend),
+        _ => None,
+    };
     let (command, result) = run(cli);
-    let (envelope, code) = match result {
+    let (mut envelope, code) = match result {
         Ok(outcome) => (outcome.envelope, outcome.code),
         Err(error) => {
             let code = error.exit_code();
             (Envelope::failure(command, &error), code)
         }
     };
+    if let Some(backend) = backend {
+        envelope
+            .set("backend", &backend)
+            .expect("a backend serialises");
+        if let Some(calls) = backend.legacy_tool_calls() {
+            envelope
+                .set("legacy_tool_calls", &calls)
+                .expect("a count serialises");
+        }
+    }
     println!("{}", envelope.to_json(JsonStyle::Pretty));
     ExitCode::from(code.clamp(0, 255) as u8)
 }

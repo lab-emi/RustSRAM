@@ -21,7 +21,7 @@ use rustsram_tech::{Dbu, Dir, GdsLayer, Orient, Point, Rect, Tech, Trans};
 
 use crate::GenError;
 use crate::access::{Access, PinLayerIndex, instance_trans};
-use crate::netlist::{BlockKind, Design, NetId, PinHint, PortDir, PortKind};
+use crate::netlist::{BlockKind, Design, NetId, PinHint, PortDir, PortKind, Zone};
 use crate::place::{ArrayPlace, Floorplan, Frame, PortShape, place, place_port, place_sram};
 use crate::regfile::{PlanColumn, Regfile};
 use crate::route::{NetRoute, NetTask, RouteGrid, RouteOptions, RouteStats, Router, Terminal};
@@ -135,6 +135,8 @@ struct Draw {
     pad_across: Dbu,
     pad_along: Dbu,
     pitch_along: Dbu,
+    /// Number of neighbouring nodes that must remain clear at a wire end.
+    guard: u32,
 }
 
 fn round_up(v: Dbu, step: Dbu) -> Dbu {
@@ -142,7 +144,7 @@ fn round_up(v: Dbu, step: Dbu) -> Dbu {
 }
 
 impl Draw {
-    fn new(tech: &Tech, index: usize) -> Result<Self, GenError> {
+    fn new(tech: &Tech, index: usize, layers: usize) -> Result<Self, GenError> {
         let layer = &tech.routing[index];
         let grid = tech.manufacturing_grid;
         let vertical = layer.dir == Dir::Vertical;
@@ -151,10 +153,11 @@ impl Draw {
         } else {
             (tech.grid.pitch_x, tech.grid.pitch_y)
         };
+        let pitch_across = pitch_across * Dbu::from(layer.track_stride);
         // The end cap of every cut that can land on the layer.
         let mut overhang = 0;
         for via in &tech.vias {
-            if via.below == layer.name {
+            if index < layers && via.below == layer.name {
                 overhang = overhang.max(via.size / 2 + via.endcap_below);
                 if layer.width < via.size + 2 * via.enc_below {
                     return Err(GenError::Tech(format!(
@@ -175,15 +178,19 @@ impl Draw {
         }
         let overhang = round_up(overhang, grid);
         let min_length = round_up((layer.min_area + layer.width - 1) / layer.width, 2 * grid);
-        let (pad_width, pad_length) = crate::access::pad_size(tech, index);
-        let pad_length = pad_length.max(2 * overhang);
-        if pad_width > (pitch_across - layer.space).min(layer.wide_width) {
+        let (pad_width, _) = crate::access::pad_size(tech, index);
+        let across_limit =
+            (pitch_across - layer.space).min(layer.wide_width) / (2 * grid) * (2 * grid);
+        let pad_width = pad_width.min(across_limit);
+        if pad_width < layer.width {
             return Err(GenError::Tech(format!(
-                "{}: a pad of the minimum area does not fit between its neighbours",
+                "{}: the track pitch is below width plus spacing",
                 layer.name
             )));
         }
-        let d = Self {
+        let pad_length =
+            round_up((layer.min_area + pad_width - 1) / pad_width, 2 * grid).max(2 * overhang);
+        let mut d = Self {
             vertical,
             half_width: layer.width / 2,
             overhang,
@@ -191,10 +198,13 @@ impl Draw {
             pad_across: pad_width / 2,
             pad_along: pad_length / 2,
             pitch_along,
+            guard: 1,
         };
-        // Two nets with one free node between them, each with its longest overhang.
+        // A narrow pad can fit on a denser track if the router keeps enough
+        // longitudinal clearance for its extra length.
         let longest = d.pad_along.max(d.extension(2));
-        if 2 * pitch_along - 2 * longest < layer.space {
+        d.guard = ((2 * longest + layer.space + pitch_along - 1) / pitch_along - 1).max(1) as u32;
+        if d.guard > 2 {
             return Err(GenError::Tech(format!(
                 "{}: wire ends of neighbouring nets would be closer than the spacing",
                 layer.name
@@ -238,14 +248,14 @@ pub fn implement(
     escalate(tech, opts, |options| {
         let mut rf = rf.clone();
         let fp = place(&mut rf, tech, cells)?;
-        build(rf.design, fp, tech, cells, None, options)
+        build(rf.design, fp, tech, cells, None, &[], options)
     })
 }
 
 /// Builds the macro of an SRAM: the array of kit blocks with the standard-cell periphery
 /// placed around it, power, pins, routing and layout. Layers are added as in [`implement`].
 pub fn implement_sram(
-    sram: Sram,
+    mut sram: Sram,
     tech: &Tech,
     cells: &LeafLibrary,
     kit: &KitLibrary,
@@ -261,8 +271,36 @@ pub fn implement_sram(
     // unselected columns crowd the rows below the array): it starts on four, which is
     // where every one of them ended, and saves the attempt that fails.
     let mut start = *opts;
-    if sram.ports == 2 {
+    if sram.ports == 2 || !sram.row_spines.is_empty() {
         start.route.layers = start.route.layers.max(4);
+    }
+    if !sram.row_spines.is_empty() {
+        start.spread = start.spread.max(4);
+        start.max_spread = start.max_spread.max(start.spread + 2);
+    }
+    if tech.stdcells.power_rail_layer.is_some() && tech.routing.len() > 4 {
+        // Periphery pins and power rails both use the first signal layer.
+        // Provide more tracks between the pin groups and route across the rails.
+        start.route.layers = start.route.layers.max(4);
+        start.spread = start.spread.max(12);
+        start.max_spread = start.max_spread.max(start.spread + 6);
+        if sram.ports == 1 && sram.row_spines.is_empty() {
+            // A shared decoder signal can leave the occupied cell rows in one
+            // place and run alongside the array on a dedicated vertical track.
+            for (id, pins) in sram.design.net_pins().iter().enumerate() {
+                let mut rows = pins.iter().filter_map(|(inst, _)| {
+                    match sram.design.insts[inst.0 as usize].zone {
+                        Zone::RowPeriphery { row } => Some(row),
+                        _ => None,
+                    }
+                });
+                if let Some(first) = rows.next()
+                    && rows.any(|row| row != first)
+                {
+                    sram.row_spines.push(NetId(id as u32));
+                }
+            }
+        }
     }
     escalate(tech, &start, |options| {
         if sram.ports == 2 {
@@ -270,7 +308,15 @@ pub fn implement_sram(
         }
         let mut sram = sram.clone();
         let fp = place_sram(&mut sram, tech, cells, options.spread)?;
-        build(sram.design, fp, tech, cells, Some(kit), options)
+        build(
+            sram.design,
+            fp,
+            tech,
+            cells,
+            Some(kit),
+            &sram.row_spines,
+            options,
+        )
     })
 }
 
@@ -297,6 +343,7 @@ fn implement_two(
         .geometry(sram.rows, sram.array_columns())
         .map_err(|e| GenError::Tech(e.to_string()))?;
     let shape = PortShape {
+        row_spines: 0,
         width: sram.width,
         mux: sram.mux,
         columns: sram.columns,
@@ -324,7 +371,7 @@ fn implement_two(
         tech,
         cells,
     )?;
-    let a = build(first, fp, tech, cells, None, options)?;
+    let a = build(first, fp, tech, cells, None, &[], options)?;
     let oa = origin(&a.floorplan)?;
     let mut second = sram.port_design(1)?;
     let fp = place_port(
@@ -339,7 +386,7 @@ fn implement_two(
         tech,
         cells,
     )?;
-    let b = build(second, fp, tech, cells, None, options)?;
+    let b = build(second, fp, tech, cells, None, &[], options)?;
     let ob = origin(&b.floorplan)?;
 
     // A point `u` of the second frame is at `oa + ob - u` in the first. Both move right and
@@ -571,10 +618,11 @@ fn escalate(
     opts: &PhysicalOptions,
     mut attempt: impl FnMut(&PhysicalOptions) -> Result<Macro, GenError>,
 ) -> Result<Macro, GenError> {
-    let most = opts
-        .max_layers
-        .max(opts.route.layers)
-        .min(tech.routing.len().saturating_sub(1) as u32);
+    let available = (1..tech.routing.len())
+        .rev()
+        .find(|&layers| (1..=layers).all(|i| Draw::new(tech, i, layers).is_ok()))
+        .unwrap_or(0) as u32;
+    let most = opts.max_layers.max(opts.route.layers).min(available);
     let mut options = *opts;
     let mut routing: Option<GenError> = None;
     loop {
@@ -629,12 +677,100 @@ struct Adapter {
     cuts: Vec<Rect>,
 }
 
+/// Protect the first routing layer where it is already used by the cell masters.
+/// A pad of the corresponding net can land directly on a pin of that layer.
+fn imported_tracks(
+    design: &Design,
+    tech: &Tech,
+    cells: &LeafLibrary,
+    draw: &Draw,
+    grid: &RouteGrid,
+    router: &mut Router,
+) -> Result<BTreeMap<(u32, usize), Vec<Access>>, GenError> {
+    let layer = &tech.routing[1];
+    let (px, py) = (tech.grid.pitch_x, tech.grid.pitch_y);
+    let across = draw.pad_across.max(draw.half_width) + layer.space;
+    let along = draw.pad_along.max(draw.extension(2)) + layer.space;
+    let mut owners: BTreeMap<(u32, u32), Option<u32>> = BTreeMap::new();
+    let mut direct = BTreeMap::<_, Vec<Access>>::new();
+    for (id, inst) in design.insts.iter().enumerate() {
+        let leaf = cells
+            .get(&inst.cell)
+            .map_err(|e| GenError::Cells(e.to_string()))?;
+        let Some(metal) = leaf.metal.get(&layer.name) else {
+            continue;
+        };
+        let trans = instance_trans(inst, leaf.height)?;
+        let nets: BTreeMap<_, _> = inst
+            .pins
+            .iter()
+            .filter_map(|(name, net)| leaf.pin_index(name).map(|pin| (pin, net.0)))
+            .collect();
+        for &(rect, pin) in metal {
+            let rect = trans.rect(&rect);
+            let net = pin.and_then(|pin| nets.get(&pin).copied());
+            let first_x = ((rect.x0 - across + px - 1).div_euclid(px)).max(0) as u32;
+            let last_x =
+                ((rect.x1 + across).div_euclid(px)).clamp(0, i64::from(grid.nx - 1)) as u32;
+            let first_y = ((rect.y0 - along + py - 1).div_euclid(py)).max(0) as u32;
+            let last_y = ((rect.y1 + along).div_euclid(py)).clamp(0, i64::from(grid.ny - 1)) as u32;
+            for iy in first_y..=last_y {
+                for ix in first_x..=last_x {
+                    owners
+                        .entry((ix, iy))
+                        .and_modify(|previous| {
+                            if *previous != net {
+                                *previous = None;
+                            }
+                        })
+                        .or_insert(net);
+                    let landing = Rect::centered(
+                        Dbu::from(ix) * px,
+                        Dbu::from(iy) * py,
+                        draw.half_width.min(draw.pad_across),
+                        draw.extension(2).min(draw.pad_along),
+                    );
+                    // A route may land on the edge of a pin between tracks. Require
+                    // a full wire-width overlap even when the node is outside the pin.
+                    if let (Some(pin), Some(_)) = (pin, net)
+                        && landing.intersection(&rect).is_some_and(|overlap| {
+                            overlap.area() > 0
+                                && overlap.width().max(overlap.height()) >= layer.width
+                        })
+                    {
+                        direct.entry((id as u32, pin)).or_default().push(Access {
+                            ix,
+                            iy,
+                            direct: true,
+                            patch: None,
+                            dx: 0,
+                            dy: 0,
+                            cost: 0.0,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    for ((ix, iy), net) in owners {
+        if let Some(net) = net {
+            if router.open_to(0, ix, iy, net) {
+                router.claim(0, ix, iy, net)?;
+            }
+        } else {
+            router.close_node(0, ix, iy);
+        }
+    }
+    Ok(direct)
+}
+
 fn build(
     design: Design,
     fp: Floorplan,
     tech: &Tech,
     cells: &LeafLibrary,
     kit: Option<&KitLibrary>,
+    row_spines: &[NetId],
     opts: &PhysicalOptions,
 ) -> Result<Macro, GenError> {
     let (px, py) = (tech.grid.pitch_x, tech.grid.pitch_y);
@@ -648,7 +784,7 @@ fn build(
         return Err(GenError::Tech("three routing layers above the pin layer are needed (two for signals, one for power stripes)".into()));
     }
     let draws: Vec<Draw> = (1..=layers)
-        .map(|i| Draw::new(tech, i))
+        .map(|i| Draw::new(tech, i, layers))
         .collect::<Result<_, _>>()?;
     let vertical: Vec<bool> = draws.iter().map(|d| d.vertical).collect();
     if !vertical[0] || vertical[1] || !vertical[2] {
@@ -660,21 +796,64 @@ fn build(
         nx: (fp.width / px) as u32 + 1,
         ny: (fp.height / py) as u32 + 1,
         vertical,
+        guard: draws.iter().map(|d| d.guard).collect(),
     };
     let mut router = Router::new(grid.clone(), opts.route)?;
+    if tech.routing[1].track_stride != 1 {
+        return Err(GenError::Tech(
+            "array and pin access require all tracks of the first routing layer".into(),
+        ));
+    }
+    let wordline_stride = tech.routing[2].track_stride;
+    let wordline_pitch = py * Dbu::from(wordline_stride);
+    if tech.stdcells.row_height % wordline_pitch != 0 {
+        return Err(GenError::Tech(
+            "the standard-cell row height must be a multiple of the horizontal track pitch".into(),
+        ));
+    }
+    for (index, layer) in tech.routing[1..=layers].iter().enumerate() {
+        let stride = layer.track_stride;
+        if stride == 1 {
+            continue;
+        }
+        let vertical = layer.dir == Dir::Vertical;
+        let (tracks, length) = if vertical {
+            (grid.nx, grid.ny)
+        } else {
+            (grid.ny, grid.nx)
+        };
+        for track in (0..tracks).filter(|i| !i.is_multiple_of(stride)) {
+            for along in 0..length {
+                let (ix, iy) = if vertical {
+                    (track, along)
+                } else {
+                    (along, track)
+                };
+                router.close_node(index as u32, ix, iy);
+            }
+        }
+    }
     let rows_per_track = (tech.stdcells.row_height / py) as u32;
     let rail0 = (fp.origin_y / py) as u32;
-    let site0 = (fp.origin_x / px) as u32;
+    let site = tech.stdcells.site_width;
+    let track = |site_index| ((fp.origin_x + Dbu::from(site_index) * site) / px) as u32;
+    let span_tracks = |n: u32| (Dbu::from(n) * site / px) as u32;
 
     // ---- power stripes ------------------------------------------------------------------
     // Stripes over the rows that are as tall as the macro, and one under every supply strap
     // of an array, from the bottom rail up into the strap.
     let top_rail = rail0 + fp.rows * rows_per_track;
-    let pairs = (fp.upper_sites / opts.stripe_pitch.max(4)).max(1);
+    let pairs = (span_tracks(fp.upper_sites) / opts.stripe_pitch.max(4)).max(1);
+    let stride = tech.routing[3].track_stride;
+    if grid.nx.saturating_sub(2) / 2 < stride {
+        return Err(GenError::Place(
+            "routing grid cannot fit a pair of power stripes".into(),
+        ));
+    }
     let mut stripes: Vec<Stripe> = Vec::new();
     for k in 0..pairs {
-        let ix = site0 + ((2 * k + 1) * fp.upper_sites) / (2 * pairs);
-        let ix = ix.clamp(1, grid.nx - 3);
+        let ix = track(((2 * k + 1) * fp.upper_sites) / (2 * pairs));
+        let ix = ix.clamp(stride, grid.nx - 2 - stride) / stride * stride;
         stripes.push(Stripe {
             ix,
             ground: true,
@@ -682,7 +861,7 @@ fn build(
             iy_top: top_rail,
         });
         stripes.push(Stripe {
-            ix: ix + 1,
+            ix: ix + stride,
             ground: false,
             top_row: fp.rows,
             iy_top: top_rail,
@@ -780,13 +959,13 @@ fn build(
         let mut last_track: Option<u32> = None;
         for (k, &r) in order.iter().enumerate() {
             let y = ys[k];
-            let below = k > 0 && y - ys[k - 1] < 2 * py;
-            let above = k + 1 < ys.len() && ys[k + 1] - y < 2 * py;
-            let iy = match (below, above) {
-                (false, false) => (y + py / 2).div_euclid(py) as u32,
-                (false, true) => y.div_euclid(py) as u32,
+            let below = k > 0 && y - ys[k - 1] < 2 * wordline_pitch;
+            let above = k + 1 < ys.len() && ys[k + 1] - y < 2 * wordline_pitch;
+            let track = match (below, above) {
+                (false, false) => (y + wordline_pitch / 2).div_euclid(wordline_pitch) as u32,
+                (false, true) => y.div_euclid(wordline_pitch) as u32,
                 (true, false) => {
-                    let up = (y + py - 1).div_euclid(py) as u32;
+                    let up = (y + wordline_pitch - 1).div_euclid(wordline_pitch) as u32;
                     up.max(last_track.map_or(0, |last| last + 2))
                 }
                 (true, true) => {
@@ -795,13 +974,14 @@ fn build(
                     ));
                 }
             };
-            let yt = iy as Dbu * py;
-            if last_track.is_some_and(|last: u32| iy < last + 2) {
+            let yt = Dbu::from(track) * wordline_pitch;
+            let iy = track * wordline_stride;
+            if last_track.is_some_and(|last: u32| track < last + 2) {
                 return Err(GenError::Tech(
                     "two word lines of the kit fall on neighbouring tracks".into(),
                 ));
             }
-            last_track = Some(iy);
+            last_track = Some(track);
             adapters.push(Adapter {
                 net: net_of(format!("WL_{r}"))?,
                 nodes: [(1, ix_wl, iy), (1, ix_wl - 1, iy)],
@@ -827,7 +1007,7 @@ fn build(
             let (lo, hi) = (ax + strap.x0 + hw4 + 100, ax + strap.x1 - hw4 - 100);
             let mut tracks: Vec<u32> = ((lo + px - 1).div_euclid(px) as u32
                 ..=hi.div_euclid(px) as u32)
-                .filter(|ix| !bitline_tracks.contains(ix))
+                .filter(|ix| ix.is_multiple_of(stride) && !bitline_tracks.contains(ix))
                 .collect();
             tracks.sort_by_key(|ix| (*ix as Dbu * px - centre).abs());
             let ix = *tracks.first().ok_or_else(|| {
@@ -877,19 +1057,41 @@ fn build(
                 s.nodes.push(grid.id(layer, stripe.ix, iy));
                 s.vias.push(grid.id(layer, stripe.ix, iy));
             }
-            s.access.push(Access {
-                ix: stripe.ix,
-                iy,
-                patch: None,
-                dx: 0,
-                dy: 0,
-                cost: 0.0,
-            });
+            if tech.stdcells.power_rail_layer.as_deref() != Some(&tech.routing[1].name) {
+                s.access.push(Access {
+                    ix: stripe.ix,
+                    iy,
+                    direct: false,
+                    patch: None,
+                    dx: 0,
+                    dy: 0,
+                    cost: 0.0,
+                });
+            }
         }
     }
     for s in &mut supply {
         s.nodes.sort_unstable();
         s.vias.sort_unstable();
+    }
+    if tech.stdcells.power_rail_layer.as_deref() == Some(&tech.routing[1].name) {
+        // The imported rail spans the row. Signals cross it above this layer.
+        let clearance =
+            tech.stdcells.power_rail_half_width + tech.routing[1].space + draws[0].extension(1);
+        let reach = ((clearance - 1) / py) as u32;
+        for row in 0..=fp.rows {
+            let iy = rail0 + row * rows_per_track;
+            let sites = if row <= fp.bottom_rows {
+                fp.sites
+            } else {
+                fp.upper_sites
+            };
+            for ix in track(0)..=track(sites) {
+                for iy in iy.saturating_sub(reach)..=(iy + reach).min(grid.ny - 1) {
+                    router.close_node(0, ix, iy);
+                }
+            }
+        }
     }
     for adapter in &adapters {
         for &(layer, ix, iy) in &adapter.nodes {
@@ -905,6 +1107,11 @@ fn build(
             }
         }
     }
+    let direct = if tech.stdcells.power_rail_layer.as_deref() == Some(&tech.routing[1].name) {
+        imported_tracks(&design, tech, cells, &draws[0], &grid, &mut router)?
+    } else {
+        BTreeMap::new()
+    };
 
     // ---- signal pins on the bottom edge ---------------------------------------------------
     let corner = fp
@@ -924,14 +1131,18 @@ fn build(
             })?,
         };
         let k = per_zone.entry(start).or_insert(0);
-        wanted.push((site0 + start + (1 + 2 * *k).min(width.saturating_sub(1)), i));
+        let pin_step = 2 * stride;
+        wanted.push((
+            track(start) + (1 + pin_step * *k).min(span_tracks(width).saturating_sub(1)),
+            i,
+        ));
         *k += 1;
     }
     wanted.sort();
     let (lo, hi) = (1u32, grid.nx - 2);
     let mut port_track: BTreeMap<usize, u32> = BTreeMap::new();
     let mut assigned = false;
-    for gap in [2u32, 1] {
+    for gap in [2 * stride, 2, 1] {
         let n = wanted.len() as u32;
         if n == 0 || (n - 1) * gap > hi - lo {
             continue;
@@ -1016,6 +1227,12 @@ fn build(
                 .pin_index(name)
                 .ok_or_else(|| GenError::Cells(format!("{}: no pin {name}", i.cell)))?;
             let mut candidates = index.accesses(inst.0, lef_pin as u32);
+            if let Some(on_track) = direct.get(&(inst.0, lef_pin)) {
+                candidates.extend_from_slice(on_track);
+            }
+            if tech.stdcells.power_rail_layer.is_some() {
+                candidates.retain(|a| router.open_to(0, a.ix, a.iy, net));
+            }
             if candidates.is_empty() && !demand_known {
                 // How many pins have a way at each node of the first layer: what a bridge
                 // there would cost the others.
@@ -1075,26 +1292,37 @@ fn build(
                     for (layer, x, y) in nodes {
                         router.claim(layer, x, y, net)?;
                     }
+                    let mut shapes = vec![(
+                        1,
+                        Rect::new(
+                            ix as Dbu * px - hw,
+                            at.y - hw,
+                            (ix + 1) as Dbu * px + hw,
+                            at.y + hw,
+                        ),
+                    )];
+                    let cy = iy as Dbu * py;
+                    if at.y != cy {
+                        for x in [ix as Dbu * px, (ix + 1) as Dbu * px] {
+                            shapes.push((
+                                1,
+                                Rect::new(x - hw, at.y.min(cy) - hw, x + hw, at.y.max(cy) + hw),
+                            ));
+                        }
+                    }
                     bridges.push(Adapter {
                         net,
                         nodes,
-                        shapes: vec![(
-                            1,
-                            Rect::new(
-                                ix as Dbu * px - hw,
-                                at.y - hw,
-                                (ix + 1) as Dbu * px + hw,
-                                at.y + hw,
-                            ),
-                        )],
+                        shapes,
                         cuts: Vec::new(),
                     });
                     candidates.push(Access {
                         ix,
                         iy,
+                        direct: false,
                         patch: None,
                         dx: at.x - ix as Dbu * px,
-                        dy: 0,
+                        dy: at.y - cy,
                         cost: 0.25,
                     });
                 }
@@ -1133,6 +1361,27 @@ fn build(
     };
     if tech.grid.cut_slide.is_some() {
         drop_conflicting(&mut tasks, tech.routing[1].space, slid);
+    }
+    // The third signal layer is vertical. Claim the continuous spine alongside the upper
+    // rows before routing so local connections and word lines can cross it horizontally
+    // without blocking vertical routing tracks over the bottom-row corner cells.
+    let upper_iy = rail0 + fp.bottom_rows * rows_per_track;
+    for (offset, net) in row_spines.iter().enumerate() {
+        let task = tasks
+            .iter_mut()
+            .find(|t| t.net == net.0)
+            .ok_or_else(|| GenError::Internal(format!("row spine {net:?} has no routing task")))?;
+        let ys = task
+            .terminals
+            .iter()
+            .flat_map(|t| t.candidates.iter().map(|a| a.iy));
+        if let (Some(lo), Some(hi)) = (ys.clone().min(), ys.max()) {
+            let lo = lo.max(upper_iy);
+            if lo <= hi {
+                let ix = (track(fp.upper_sites) / stride + 1 + offset as u32) * stride;
+                task.fixed.extend((lo..=hi).map(|iy| (2, ix, iy)));
+            }
+        }
     }
     let (mut routes, stats) = router.route(&tasks)?;
     routes.extend(supply);
@@ -1201,7 +1450,7 @@ fn build(
         };
         // A port stub starts on the macro edge.
         if a0 < 0 {
-            a1 = (a1 - a0).max(d.min_length);
+            a1 = a1.max(d.min_length);
             a0 = 0;
         }
         let rect = if d.vertical {
@@ -1229,6 +1478,9 @@ fn build(
         }
         let v = via_index(0)?;
         for a in &r.access {
+            if a.direct {
+                continue;
+            }
             let h = access_via.size / 2;
             let (cx, cy) = (a.ix as Dbu * px + a.dx, a.iy as Dbu * py + a.dy);
             cuts.push(Cut {
@@ -1317,6 +1569,10 @@ fn build(
         }
     }
 
+    if tech.name == "sky130hd" {
+        insert_sky130_antenna_jumpers(tech, &mut wires, &mut cuts, [design.vdd, design.vss]);
+    }
+
     // ---- pins -----------------------------------------------------------------------------------
     let mut pins: Vec<MacroPin> = Vec::new();
     let d0 = &draws[0];
@@ -1372,10 +1628,10 @@ fn build(
             && Floorplan::row_orient(last) == rustsram_tech::Orient::N
         {
             let y = fp.origin_y + fp.bottom_rows as Dbu * tech.stdcells.row_height;
-            let x0 = fp.origin_x + (fp.upper_sites.saturating_sub(1)) as Dbu * px;
+            let x0 = fp.origin_x + (fp.upper_sites.saturating_sub(1)) as Dbu * site;
             extra.push((
                 tech.drawing(layer),
-                Rect::new(x0, y, fp.origin_x + fp.sites as Dbu * px, y + cap),
+                Rect::new(x0, y, fp.origin_x + fp.sites as Dbu * site, y + cap),
             ));
         }
     }
@@ -1473,6 +1729,805 @@ fn drop_conflicting(tasks: &mut [NetTask], space: Dbu, shape: impl Fn(&Access) -
     dropped.sort_unstable_by(|x, y| y.cmp(x));
     for (t, k, c) in dropped {
         tasks[t].terminals[k].candidates.remove(c);
+    }
+}
+
+/// Breaks long SKY130A `met3` and `met4` signal runs with upper-layer metal jumpers
+/// (`met4` over `met3`, `met5` over `met4`) so partial sidewall antenna ratios stay
+/// below the foundry limit without altering connectivity or device counts.
+fn insert_sky130_antenna_jumpers(
+    tech: &Tech,
+    wires: &mut Vec<Wire>,
+    cuts: &mut Vec<Cut>,
+    supplies: [NetId; 2],
+) {
+    if tech.routing.len() < 6 || tech.vias.len() < 5 {
+        return;
+    }
+    let grid = tech.manufacturing_grid.max(1);
+    let snap = |v: Dbu| v.div_euclid(grid) * grid;
+
+    // ---- Pass 1: break vertical met3 signal wires (> 45 um) with met4 jumpers -------------
+    let l3 = &tech.routing[3];
+    let l4 = &tech.routing[4];
+    let v3 = &tech.vias[3];
+    let m3_max_seg: Dbu = 45_000;
+    let m3_gap: Dbu = 600;
+    let v3_off: Dbu = round_up(m3_gap / 2 + v3.size / 2 + v3.enc_below, grid);
+    let m4_j_hw: Dbu = l4.width / 2;
+    let m4_j_hh: Dbu = round_up(v3_off + v3.size / 2 + v3.enc_above, grid);
+    let m4_clear: Dbu = l4.wide_space;
+
+    let mut m3_work: Vec<Wire> = Vec::new();
+    let mut kept_wires: Vec<Wire> = Vec::with_capacity(wires.len());
+    for w in wires.drain(..) {
+        if w.layer == 3
+            && !supplies.contains(&w.net)
+            && w.rect.width() == l3.width
+            && w.rect.height() > m3_max_seg
+        {
+            m3_work.push(w);
+        } else {
+            kept_wires.push(w);
+        }
+    }
+    let mut new_m4_jumpers: Vec<Wire> = Vec::new();
+    let mut new_v3_cuts: Vec<Cut> = Vec::new();
+    for wire in m3_work {
+        let cx = (wire.rect.x0 + wire.rect.x1) / 2;
+        let existing_vias: Vec<Dbu> = cuts
+            .iter()
+            .filter(|c| (c.via == 2 || c.via == 3) && c.rect.overlaps(&wire.rect))
+            .map(|c| (c.rect.y0 + c.rect.y1) / 2)
+            .collect();
+        let mut segments = vec![(wire.rect.y0, wire.rect.y1)];
+        let mut final_segs = Vec::new();
+        while let Some((y0, y1)) = segments.pop() {
+            if y1 - y0 <= m3_max_seg {
+                final_segs.push((y0, y1));
+                continue;
+            }
+            let mid = snap((y0 + y1) / 2);
+            let min_y = y0 + v3_off + v3.size / 2 + 400;
+            let max_y = y1 - v3_off - v3.size / 2 - 400;
+            let mut chosen = None;
+            let max_delta = ((y1 - y0) / 3).min(25_000);
+            let mut delta: Dbu = 0;
+            while delta <= max_delta && chosen.is_none() {
+                let signs: &[Dbu] = if delta == 0 { &[0] } else { &[1, -1] };
+                for &sign in signs {
+                    let yc = snap(mid + sign * delta);
+                    if yc < min_y || yc > max_y {
+                        continue;
+                    }
+                    if existing_vias
+                        .iter()
+                        .any(|&vy| (vy - yc).abs() < v3_off + 500)
+                    {
+                        continue;
+                    }
+                    let m4_rect = Rect::centered(cx, yc, m4_j_hw, m4_j_hh);
+                    let m4_guard = m4_rect.grown(m4_clear);
+                    if kept_wires
+                        .iter()
+                        .chain(&new_m4_jumpers)
+                        .any(|other| other.layer == 4 && other.rect.overlaps(&m4_guard))
+                    {
+                        continue;
+                    }
+                    let c_lo = Rect::centered(cx, yc - v3_off, v3.size / 2, v3.size / 2);
+                    let c_hi = Rect::centered(cx, yc + v3_off, v3.size / 2, v3.size / 2);
+                    let via_clash = |r: Rect| {
+                        let g = r.grown(v3.space);
+                        cuts.iter()
+                            .chain(&new_v3_cuts)
+                            .any(|c| c.via == 3 && c.rect.overlaps(&g))
+                    };
+                    if via_clash(c_lo) || via_clash(c_hi) {
+                        continue;
+                    }
+                    chosen = Some((yc, m4_rect, c_lo, c_hi));
+                    break;
+                }
+                delta += 100;
+            }
+            if let Some((yc, m4_rect, c_lo, c_hi)) = chosen {
+                new_m4_jumpers.push(Wire {
+                    layer: 4,
+                    rect: m4_rect,
+                    net: wire.net,
+                });
+                new_v3_cuts.push(Cut {
+                    via: 3,
+                    rect: c_lo,
+                    net: wire.net,
+                });
+                new_v3_cuts.push(Cut {
+                    via: 3,
+                    rect: c_hi,
+                    net: wire.net,
+                });
+                segments.push((y0, yc - m3_gap / 2));
+                segments.push((yc + m3_gap / 2, y1));
+            } else {
+                final_segs.push((y0, y1));
+            }
+        }
+        for (y0, y1) in final_segs {
+            kept_wires.push(Wire {
+                layer: 3,
+                rect: Rect::new(wire.rect.x0, y0, wire.rect.x1, y1),
+                net: wire.net,
+            });
+        }
+    }
+    kept_wires.extend(new_m4_jumpers);
+    cuts.extend(new_v3_cuts);
+    *wires = kept_wires;
+
+    // ---- Pass 2: isolate via3 drops on long horizontal met4 wires (> 22 um) with met5 ----
+    let l5 = &tech.routing[5];
+    let v4 = &tech.vias[4];
+    let m4_max_stub: Dbu = 15_000;
+    let m4_gap: Dbu = 600;
+    let m4_pad_h: Dbu = round_up(v4.size / 2 + v4.enc_below, grid);
+    let v4_off: Dbu = m4_gap / 2 + m4_pad_h;
+    let m5_hh: Dbu = l5.width / 2;
+    let m5_hw: Dbu = round_up(
+        (v4_off + v4.size / 2 + v4.enc_above).max((l5.min_area / l5.width + 1) / 2),
+        grid,
+    );
+    let m4_jump_half_x: Dbu = v4_off + m4_pad_h;
+    let m4_x_clear: Dbu = l4.wide_space;
+    let m4_y_clear: Dbu = l4.space;
+    let m5_enc: Dbu = v4.size / 2 + v4.enc_above;
+
+    let mut m4_long_indices: Vec<usize> = wires
+        .iter()
+        .enumerate()
+        .filter(|(_, w)| {
+            w.layer == 4
+                && !supplies.contains(&w.net)
+                && w.rect.height() == l4.width
+                && w.rect.width() > 22_000
+        })
+        .map(|(i, _)| i)
+        .collect();
+    // Longest wires first so they get first pick of met5 slots.
+    m4_long_indices.sort_by(|&a, &b| wires[b].rect.width().cmp(&wires[a].rect.width()));
+
+    let mut replaced: BTreeMap<usize, Vec<Wire>> = BTreeMap::new();
+    let mut added_m4_pads: Vec<Wire> = Vec::new();
+    let mut added_m5: Vec<Wire> = Vec::new();
+    let mut added_v4: Vec<Cut> = Vec::new();
+    let pad_flush_dy = m4_pad_h - l4.width / 2;
+    let m5_y_slack = (m5_hh - (v4.size / 2 + v4.enc_above)).max(0);
+    let m5_y_shifts: [Dbu; 3] = if m5_y_slack >= grid {
+        let s = snap(m5_y_slack);
+        [0, s, -s]
+    } else {
+        [0, 0, 0]
+    };
+
+    struct M4Work {
+        idx: usize,
+        v3_xs: Vec<Dbu>,
+        groups: Vec<(Dbu, Dbu)>,
+        cut_gaps: Vec<(Dbu, Dbu)>,
+        bridged_left: Vec<bool>,
+        bridged_right: Vec<bool>,
+    }
+
+    let mut works: Vec<M4Work> = Vec::new();
+    for idx in m4_long_indices {
+        let wire = wires[idx];
+        let mut v3_xs: Vec<Dbu> = cuts
+            .iter()
+            .filter(|c| c.via == 3 && c.rect.overlaps(&wire.rect))
+            .map(|c| (c.rect.x0 + c.rect.x1) / 2)
+            .collect();
+        v3_xs.sort_unstable();
+        v3_xs.dedup();
+        if v3_xs.is_empty() {
+            continue;
+        }
+        // Group nearby via3 drops (within m4_max_stub) into islands.
+        let mut groups: Vec<(Dbu, Dbu)> = Vec::new();
+        for vx in v3_xs.iter().copied() {
+            if let Some(last) = groups.last_mut()
+                && vx - last.0 <= m4_max_stub
+            {
+                last.1 = vx;
+            } else {
+                groups.push((vx, vx));
+            }
+        }
+        let n = groups.len();
+        works.push(M4Work {
+            idx,
+            v3_xs,
+            groups,
+            cut_gaps: Vec::new(),
+            bridged_left: vec![false; n],
+            bridged_right: vec![false; n],
+        });
+    }
+
+    // Helper: check if proposed met4 pads + met5 bar are DRC-clear against all other wires/pads/m5.
+    let fits = |idx: usize,
+                pads: &[Rect],
+                m5_rect: Rect,
+                wires: &[Wire],
+                added_m4_pads: &[Wire],
+                added_m5: &[Wire]| {
+        let m4_clash =
+            pads.iter().any(|pad| {
+                let pad_guard = Rect::new(
+                    pad.x0 - m4_x_clear,
+                    pad.y0 - m4_y_clear,
+                    pad.x1 + m4_x_clear,
+                    pad.y1 + m4_y_clear,
+                );
+                wires.iter().enumerate().any(|(j, other)| {
+                    j != idx && other.layer == 4 && other.rect.overlaps(&pad_guard)
+                }) || added_m4_pads.iter().any(|p| p.rect.overlaps(&pad_guard))
+            });
+        let m5_guard = m5_rect.grown(l5.space);
+        let m5_clash = added_m5.iter().any(|m| m.rect.overlaps(&m5_guard));
+        !m4_clash && !m5_clash
+    };
+
+    // Pass 1: place 3-via met5 bridges over all interior tight via3 groups BEFORE 2-via jumpers
+    // so every interior gate island receives at most ONE via4 cut (keeping via4.cut <= 6) and
+    // nearby 2-via jumpers cannot steal the met5 space above/below an interior island.
+    for work in &mut works {
+        let idx = work.idx;
+        let wire = wires[idx];
+        let cy = (wire.rect.y0 + wire.rect.y1) / 2;
+        for g in 0..work.groups.len() {
+            let (glo, ghi) = work.groups[g];
+            let left_bound = if g == 0 {
+                wire.rect.x0
+            } else {
+                work.groups[g - 1].1
+            };
+            let right_bound = if g + 1 == work.groups.len() {
+                wire.rect.x1
+            } else {
+                work.groups[g + 1].0
+            };
+            let need_left = glo - left_bound > m4_max_stub;
+            let need_right = right_bound - ghi > m4_max_stub;
+            if !need_left || !need_right || ghi - glo > 8_000 {
+                continue;
+            }
+            'search: for offset in (0..=8_000).step_by(400) {
+                for &mirror in &[false, true] {
+                    let (gap_l0, gap_l1, x_l, x_b, gap_r0, gap_r1, x_r) = if !mirror {
+                        let gl1 = snap(glo - 300 - offset);
+                        let gl0 = gl1 - m4_gap;
+                        let xl = gl0 - m4_pad_h;
+                        let xb = snap(ghi + 410 + m4_pad_h + offset);
+                        let gr0 = xb + m4_pad_h;
+                        let gr1 = gr0 + m4_gap;
+                        let xr = gr1 + m4_pad_h;
+                        (gl0, gl1, xl, xb, gr0, gr1, xr)
+                    } else {
+                        let gr0 = snap(ghi + 300 + offset);
+                        let gr1 = gr0 + m4_gap;
+                        let xr = gr1 + m4_pad_h;
+                        let xb = snap(glo - 410 - m4_pad_h - offset);
+                        let gl1 = xb - m4_pad_h;
+                        let gl0 = gl1 - m4_gap;
+                        let xl = gl0 - m4_pad_h;
+                        (gl0, gl1, xl, xb, gr0, gr1, xr)
+                    };
+                    if x_l - m4_pad_h < left_bound + 400 || x_r + m4_pad_h > right_bound - 400 {
+                        continue;
+                    }
+                    if x_b - x_l < v4.size + v4.space || x_r - x_b < v4.size + v4.space {
+                        continue;
+                    }
+                    if work.v3_xs.iter().any(|&vx| {
+                        (vx >= gap_l0 - 200 && vx <= gap_l1 + 200)
+                            || (vx >= gap_r0 - 200 && vx <= gap_r1 + 200)
+                    }) {
+                        continue;
+                    }
+                    if work
+                        .cut_gaps
+                        .iter()
+                        .any(|&(g0, g1)| !(x_r + m4_pad_h < g0 - 400 || x_l - m4_pad_h > g1 + 400))
+                    {
+                        continue;
+                    }
+                    for dy in [0, pad_flush_dy, -pad_flush_dy] {
+                        let py = cy + dy;
+                        let pad_l = Rect::centered(x_l, py, m4_pad_h, m4_pad_h);
+                        let pad_b = Rect::centered(x_b, py, m4_pad_h, m4_pad_h);
+                        let pad_r = Rect::centered(x_r, py, m4_pad_h, m4_pad_h);
+                        for m5_dy in m5_y_shifts {
+                            let m5_rect = Rect::new(
+                                snap(x_l - m5_enc),
+                                py + m5_dy - m5_hh,
+                                round_up(x_r + m5_enc, grid),
+                                py + m5_dy + m5_hh,
+                            );
+                            if fits(
+                                idx,
+                                &[pad_l, pad_b, pad_r],
+                                m5_rect,
+                                wires,
+                                &added_m4_pads,
+                                &added_m5,
+                            ) {
+                                work.cut_gaps.push((gap_l0, gap_l1));
+                                work.cut_gaps.push((gap_r0, gap_r1));
+                                for pad in [pad_l, pad_b, pad_r] {
+                                    added_m4_pads.push(Wire {
+                                        layer: 4,
+                                        rect: pad,
+                                        net: wire.net,
+                                    });
+                                }
+                                added_m5.push(Wire {
+                                    layer: 5,
+                                    rect: m5_rect,
+                                    net: wire.net,
+                                });
+                                for vx in [x_l, x_b, x_r] {
+                                    added_v4.push(Cut {
+                                        via: 4,
+                                        rect: Rect::centered(vx, py, v4.size / 2, v4.size / 2),
+                                        net: wire.net,
+                                    });
+                                }
+                                work.bridged_left[g] = true;
+                                work.bridged_right[g] = true;
+                                break 'search;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut removed_v3: Vec<usize> = Vec::new();
+    // Pass 1.5: when a vertical met3 jog bridges two long horizontal met4 wires on the same net,
+    // both wires would each place a via4 jumper on opposite sides of the jog, giving the shared
+    // met3 gate island 2 via4 cuts (violating via4.cut <= 6). Instead, disconnect one met4 track
+    // from the met3 jog (removing its via3) and bridge both met4 tracks across a single 3-via
+    // met5 jumper so the gate island sees only 1 via4 cut.
+    let work_by_wire: BTreeMap<usize, usize> = works
+        .iter()
+        .enumerate()
+        .map(|(wi, w)| (w.idx, wi))
+        .collect();
+    let mut handled_jogs: std::collections::BTreeSet<(usize, usize)> =
+        std::collections::BTreeSet::new();
+    let m3_candidates: Vec<(NetId, Rect)> = wires
+        .iter()
+        .filter(|w| w.layer == 3 && !supplies.contains(&w.net))
+        .map(|w| (w.net, w.rect))
+        .collect();
+    for (m3_net, m3_rect) in m3_candidates {
+        let mut hits: Vec<(usize, usize, Dbu)> = Vec::new(); // (cut_idx, work_idx, vx)
+        for (ci, c) in cuts.iter().enumerate() {
+            if c.via != 3 || c.net != m3_net || !c.rect.overlaps(&m3_rect) {
+                continue;
+            }
+            if let Some(&wi) = work_by_wire
+                .iter()
+                .find(|&(&widx, _)| wires[widx].net == m3_net && c.rect.overlaps(&wires[widx].rect))
+                .map(|(_, wi)| wi)
+            {
+                hits.push((ci, wi, (c.rect.x0 + c.rect.x1) / 2));
+            }
+        }
+        if hits.len() != 2 || hits[0].1 == hits[1].1 {
+            continue;
+        }
+        let pair_key = (hits[0].1.min(hits[1].1), hits[0].1.max(hits[1].1));
+        if !handled_jogs.insert(pair_key) {
+            continue;
+        }
+        let has_long_span = |wi: usize, vx: Dbu, wires: &[Wire], works: &[M4Work]| -> Option<i8> {
+            let w = &works[wi];
+            let rect = wires[w.idx].rect;
+            let gi = w.groups.iter().position(|&(lo, hi)| vx >= lo && vx <= hi)?;
+            let left_bound = if gi == 0 { rect.x0 } else { w.groups[gi - 1].1 };
+            let right_bound = if gi + 1 == w.groups.len() {
+                rect.x1
+            } else {
+                w.groups[gi + 1].0
+            };
+            let need_l = !w.bridged_left[gi] && w.groups[gi].0 - left_bound > m4_max_stub;
+            let need_r = !w.bridged_right[gi] && right_bound - w.groups[gi].1 > m4_max_stub;
+            match (need_l, need_r) {
+                (true, false) => Some(-1),
+                (false, true) => Some(1),
+                _ => None,
+            }
+        };
+        let Some(dir0) = has_long_span(hits[0].1, hits[0].2, wires, &works) else {
+            continue;
+        };
+        let Some(dir1) = has_long_span(hits[1].1, hits[1].2, wires, &works) else {
+            continue;
+        };
+        // Try keeping either wire as the gate-island carrier (A) and disconnecting the other (B).
+        'jog: for &((_ca, wa, vxa, dira), (cb, wb, vxb, _dirb)) in &[
+            (
+                (hits[0].0, hits[0].1, hits[0].2, dir0),
+                (hits[1].0, hits[1].1, hits[1].2, dir1),
+            ),
+            (
+                (hits[1].0, hits[1].1, hits[1].2, dir1),
+                (hits[0].0, hits[0].1, hits[0].2, dir0),
+            ),
+        ] {
+            let idx_a = works[wa].idx;
+            let idx_b = works[wb].idx;
+            let wire_a = wires[idx_a];
+            let wire_b = wires[idx_b];
+            let cy_a = (wire_a.rect.y0 + wire_a.rect.y1) / 2;
+            let cy_b = (wire_b.rect.y0 + wire_b.rect.y1) / 2;
+            if (cy_a - cy_b).abs() < v4.size + v4.space - 2 * pad_flush_dy {
+                continue;
+            }
+            let gi_a = match works[wa]
+                .groups
+                .iter()
+                .position(|&(lo, hi)| vxa >= lo && vxa <= hi)
+            {
+                Some(g) => g,
+                None => continue,
+            };
+            let (lo_x, hi_x) = if dira < 0 {
+                let left_bound = if gi_a == 0 {
+                    wire_a.rect.x0
+                } else {
+                    works[wa].groups[gi_a - 1].1
+                };
+                (
+                    (left_bound + m4_jump_half_x + 400).max(vxa - m4_max_stub),
+                    vxa - m4_jump_half_x - 400,
+                )
+            } else {
+                let right_bound = if gi_a + 1 == works[wa].groups.len() {
+                    wire_a.rect.x1
+                } else {
+                    works[wa].groups[gi_a + 1].0
+                };
+                (
+                    vxa + m4_jump_half_x + 400,
+                    (right_bound - m4_jump_half_x - 400).min(vxa + m4_max_stub),
+                )
+            };
+            if lo_x > hi_x {
+                continue;
+            }
+            let prefer_near = dira > 0;
+            let mut x = if prefer_near { snap(lo_x) } else { snap(hi_x) };
+            while (prefer_near && x <= hi_x) || (!prefer_near && x >= lo_x) {
+                let ok_v3 = works[wa]
+                    .v3_xs
+                    .iter()
+                    .all(|&vx| (vx - x).abs() >= m4_jump_half_x + 400);
+                let ok_prev = works[wa].cut_gaps.iter().all(|&(g0, g1)| {
+                    x + m4_jump_half_x < g0 - 400 || x - m4_jump_half_x > g1 + 400
+                });
+                if ok_v3 && ok_prev {
+                    let x_al = x - v4_off;
+                    let x_ar = x + v4_off;
+                    for &x_bp in &[x_ar, x_al] {
+                        let new_b_x0 = wire_b.rect.x0.min(x_bp - m4_pad_h);
+                        let new_b_x1 = wire_b.rect.x1.max(x_bp + m4_pad_h);
+                        // Check any extension of wire B for met4 collisions.
+                        let mut ext_ok = true;
+                        for &(ex0, ex1) in &[(new_b_x0, wire_b.rect.x0), (wire_b.rect.x1, new_b_x1)]
+                        {
+                            if ex1 > ex0 {
+                                let ext = Rect::new(ex0, wire_b.rect.y0, ex1, wire_b.rect.y1);
+                                let guard = Rect::new(
+                                    ext.x0 - m4_x_clear,
+                                    ext.y0 - m4_y_clear,
+                                    ext.x1 + m4_x_clear,
+                                    ext.y1 + m4_y_clear,
+                                );
+                                if wires.iter().enumerate().any(|(j, other)| {
+                                    j != idx_b && other.layer == 4 && other.rect.overlaps(&guard)
+                                }) || added_m4_pads.iter().any(|p| p.rect.overlaps(&guard))
+                                {
+                                    ext_ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if !ext_ok {
+                            continue;
+                        }
+                        for dy_a in [0, pad_flush_dy, -pad_flush_dy] {
+                            let py_a = cy_a + dy_a;
+                            for dy_b in [0, pad_flush_dy, -pad_flush_dy] {
+                                let py_b = cy_b + dy_b;
+                                if (py_a - py_b).abs()
+                                    < (v4.size + v4.space).max(2 * m4_pad_h + l4.wide_space)
+                                {
+                                    continue;
+                                }
+                                let pad_al = Rect::centered(x_al, py_a, m4_pad_h, m4_pad_h);
+                                let pad_ar = Rect::centered(x_ar, py_a, m4_pad_h, m4_pad_h);
+                                let pad_b = Rect::centered(x_bp, py_b, m4_pad_h, m4_pad_h);
+                                let m5_rect = Rect::new(
+                                    snap(x_al - m5_enc),
+                                    py_a.min(py_b) - m5_hh,
+                                    round_up(x_ar + m5_enc, grid),
+                                    py_a.max(py_b) + m5_hh,
+                                );
+                                if fits(
+                                    idx_a,
+                                    &[pad_al, pad_ar],
+                                    m5_rect,
+                                    wires,
+                                    &added_m4_pads,
+                                    &added_m5,
+                                ) && fits(
+                                    idx_b,
+                                    &[pad_b],
+                                    m5_rect,
+                                    wires,
+                                    &added_m4_pads,
+                                    &added_m5,
+                                ) {
+                                    // Also ensure pad_b doesn't clash with wire_a/pad_a and vice versa
+                                    // (already checked by fits against wires, and py_a/py_b separation checks pads).
+                                    removed_v3.push(cb);
+                                    wires[idx_b].rect.x0 = new_b_x0;
+                                    wires[idx_b].rect.x1 = new_b_x1;
+                                    works[wa].cut_gaps.push((x - m4_gap / 2, x + m4_gap / 2));
+                                    if dira < 0 {
+                                        works[wa].bridged_left[gi_a] = true;
+                                    } else {
+                                        works[wa].bridged_right[gi_a] = true;
+                                    }
+                                    // Remove disconnected via3 from B's work item and rebuild its groups.
+                                    let old_bridged: BTreeMap<(Dbu, Dbu), (bool, bool)> = works[wb]
+                                        .groups
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(i, &g)| {
+                                            (
+                                                g,
+                                                (
+                                                    works[wb].bridged_left[i],
+                                                    works[wb].bridged_right[i],
+                                                ),
+                                            )
+                                        })
+                                        .collect();
+                                    works[wb].v3_xs.retain(|&vx| vx != vxb);
+                                    let mut new_groups: Vec<(Dbu, Dbu)> = Vec::new();
+                                    for vx in works[wb].v3_xs.iter().copied() {
+                                        if let Some(last) = new_groups.last_mut()
+                                            && vx - last.0 <= m4_max_stub
+                                        {
+                                            last.1 = vx;
+                                        } else {
+                                            new_groups.push((vx, vx));
+                                        }
+                                    }
+                                    works[wb].bridged_left = new_groups
+                                        .iter()
+                                        .map(|g| old_bridged.get(g).is_some_and(|b| b.0))
+                                        .collect();
+                                    works[wb].bridged_right = new_groups
+                                        .iter()
+                                        .map(|g| old_bridged.get(g).is_some_and(|b| b.1))
+                                        .collect();
+                                    works[wb].groups = new_groups;
+                                    for pad in [pad_al, pad_ar, pad_b] {
+                                        added_m4_pads.push(Wire {
+                                            layer: 4,
+                                            rect: pad,
+                                            net: wire_a.net,
+                                        });
+                                    }
+                                    added_m5.push(Wire {
+                                        layer: 5,
+                                        rect: m5_rect,
+                                        net: wire_a.net,
+                                    });
+                                    for (vx, vy) in [(x_al, py_a), (x_ar, py_a), (x_bp, py_b)] {
+                                        added_v4.push(Cut {
+                                            via: 4,
+                                            rect: Rect::centered(vx, vy, v4.size / 2, v4.size / 2),
+                                            net: wire_a.net,
+                                        });
+                                    }
+                                    break 'jog;
+                                }
+                            }
+                        }
+                    }
+                }
+                if prefer_near {
+                    x += 200;
+                } else {
+                    x -= 200;
+                }
+            }
+        }
+    }
+
+    // Pass 2: handle remaining unbridged long spans with standard 2-via met5 jumpers.
+    for work in &mut works {
+        let idx = work.idx;
+        let wire = wires[idx];
+        let cy = (wire.rect.y0 + wire.rect.y1) / 2;
+        let mut desired_ranges: Vec<(Dbu, Dbu, bool)> = Vec::new();
+        if !work.groups.is_empty() {
+            let first_v = work.groups[0].0;
+            if !work.bridged_left[0] && first_v - wire.rect.x0 > m4_max_stub {
+                desired_ranges.push((
+                    wire.rect.x0 + m4_jump_half_x + 400,
+                    first_v - m4_jump_half_x - 400,
+                    false,
+                ));
+            }
+            for g in 0..work.groups.len().saturating_sub(1) {
+                let a = work.groups[g].1;
+                let b = work.groups[g + 1].0;
+                if b - a <= m4_max_stub {
+                    continue;
+                }
+                let min_x = a + m4_jump_half_x + 400;
+                let max_x = b - m4_jump_half_x - 400;
+                if min_x > max_x {
+                    continue;
+                }
+                let left_done = work.bridged_right[g];
+                let right_done = work.bridged_left[g + 1];
+                match (left_done, right_done) {
+                    (true, true) => {}
+                    (true, false) => desired_ranges.push((min_x, max_x, false)),
+                    (false, true) => desired_ranges.push((min_x, max_x, true)),
+                    (false, false) if b - a <= 2 * m4_max_stub => {
+                        desired_ranges.push((min_x, max_x, true));
+                    }
+                    (false, false) => {
+                        let mid = (a + b) / 2;
+                        desired_ranges.push((min_x, max_x.min(mid), true));
+                        desired_ranges.push((min_x.max(mid), max_x, false));
+                    }
+                }
+            }
+            let last_idx = work.groups.len() - 1;
+            let last_v = work.groups[last_idx].1;
+            if !work.bridged_right[last_idx] && wire.rect.x1 - last_v > m4_max_stub {
+                desired_ranges.push((
+                    last_v + m4_jump_half_x + 400,
+                    wire.rect.x1 - m4_jump_half_x - 400,
+                    true,
+                ));
+            }
+        }
+        for (lo, hi, prefer_lo) in desired_ranges {
+            if lo > hi {
+                continue;
+            }
+            let step: Dbu = 200;
+            let mut x = if prefer_lo { snap(lo) } else { snap(hi) };
+            let mut placed = false;
+            while !placed && ((prefer_lo && x <= hi) || (!prefer_lo && x >= lo)) {
+                let ok_via3 = work
+                    .v3_xs
+                    .iter()
+                    .all(|&vx| (vx - x).abs() >= m4_jump_half_x + 400);
+                let ok_prev = work.cut_gaps.iter().all(|&(g0, g1)| {
+                    x + m4_jump_half_x < g0 - 400 || x - m4_jump_half_x > g1 + 400
+                });
+                if ok_via3 && ok_prev {
+                    'dy_try: for dy in [0, pad_flush_dy, -pad_flush_dy] {
+                        let py = cy + dy;
+                        let pad_l = Rect::centered(x - v4_off, py, m4_pad_h, m4_pad_h);
+                        let pad_r = Rect::centered(x + v4_off, py, m4_pad_h, m4_pad_h);
+                        for m5_dy in m5_y_shifts {
+                            let m5_rect = Rect::centered(x, py + m5_dy, m5_hw, m5_hh);
+                            if fits(
+                                idx,
+                                &[pad_l, pad_r],
+                                m5_rect,
+                                wires,
+                                &added_m4_pads,
+                                &added_m5,
+                            ) {
+                                work.cut_gaps.push((x - m4_gap / 2, x + m4_gap / 2));
+                                added_m4_pads.push(Wire {
+                                    layer: 4,
+                                    rect: pad_l,
+                                    net: wire.net,
+                                });
+                                added_m4_pads.push(Wire {
+                                    layer: 4,
+                                    rect: pad_r,
+                                    net: wire.net,
+                                });
+                                added_m5.push(Wire {
+                                    layer: 5,
+                                    rect: m5_rect,
+                                    net: wire.net,
+                                });
+                                added_v4.push(Cut {
+                                    via: 4,
+                                    rect: Rect::centered(x - v4_off, py, v4.size / 2, v4.size / 2),
+                                    net: wire.net,
+                                });
+                                added_v4.push(Cut {
+                                    via: 4,
+                                    rect: Rect::centered(x + v4_off, py, v4.size / 2, v4.size / 2),
+                                    net: wire.net,
+                                });
+                                placed = true;
+                                break 'dy_try;
+                            }
+                        }
+                    }
+                }
+                if prefer_lo {
+                    x += step;
+                } else {
+                    x -= step;
+                }
+            }
+        }
+        if !work.cut_gaps.is_empty() {
+            work.cut_gaps.sort_unstable();
+            let mut pieces = Vec::with_capacity(work.cut_gaps.len() + 1);
+            let mut cur_x = wire.rect.x0;
+            for &(g0, g1) in &work.cut_gaps {
+                if g0 > cur_x {
+                    pieces.push(Wire {
+                        layer: 4,
+                        rect: Rect::new(cur_x, wire.rect.y0, g0, wire.rect.y1),
+                        net: wire.net,
+                    });
+                }
+                cur_x = g1;
+            }
+            if wire.rect.x1 > cur_x {
+                pieces.push(Wire {
+                    layer: 4,
+                    rect: Rect::new(cur_x, wire.rect.y0, wire.rect.x1, wire.rect.y1),
+                    net: wire.net,
+                });
+            }
+            replaced.insert(idx, pieces);
+        }
+    }
+    if !removed_v3.is_empty() {
+        let removed: std::collections::BTreeSet<usize> = removed_v3.into_iter().collect();
+        let mut idx = 0usize;
+        cuts.retain(|_| {
+            let keep = !removed.contains(&idx);
+            idx += 1;
+            keep
+        });
+    }
+    if !replaced.is_empty() {
+        let mut rebuilt = Vec::with_capacity(wires.len() + added_m4_pads.len() + added_m5.len());
+        for (i, w) in wires.drain(..).enumerate() {
+            if let Some(pieces) = replaced.remove(&i) {
+                rebuilt.extend(pieces);
+            } else {
+                rebuilt.push(w);
+            }
+        }
+        rebuilt.extend(added_m4_pads);
+        rebuilt.extend(added_m5);
+        *wires = rebuilt;
+        cuts.extend(added_v4);
     }
 }
 

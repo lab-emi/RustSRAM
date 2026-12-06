@@ -32,7 +32,8 @@ use rustsram_tech::{Corner, Tech};
 use rustsram_verify::circuit::{self, Point, Prepared, Timeline, Vectors};
 use rustsram_verify::raw::Waveforms;
 use rustsram_verify::reduce;
-use rustsram_verify::tools::{self, Limits};
+use rustsram_verify::simulator;
+use rustsram_verify::tools::Limits;
 use rustsram_views::verilog;
 
 use crate::liberty::CellLibrary;
@@ -306,18 +307,17 @@ fn simulate(
         None,
     )?;
     fs::write(dir.join("tb.spice"), text).map_err(|e| e.to_string())?;
-    let _ = fs::remove_file(dir.join("tb.raw"));
     let log = dir.join("tb.log");
-    let ran = tools::run(
-        &tech.simulation.tool,
-        &["-b".into(), "tb.spice".into()],
+    let (w, ran) = simulator::transient(
+        tech,
+        inputs.pdk_root,
         dir,
+        "tb.spice",
+        "tb.raw",
         &log,
         inputs.limits,
     )
     .map_err(|e| e.to_string())?;
-    let w =
-        Waveforms::read(&dir.join("tb.raw")).map_err(|e| format!("{e}; see {}", log.display()))?;
     let outcome = circuit::judge(
         &w,
         post,
@@ -470,8 +470,7 @@ pub fn characterise(
         );
     }
     // ---- the clock inside the macro ---------------------------------------------------------------
-    let internal =
-        |net: &String| -> Option<usize> { w.index(&format!("v(xdut.{})", post.internal(net)?)) };
+    let internal = |net: &String| w.index(&circuit::probe_voltage(post, tech, net)?);
     for k in 1..n {
         let edge = timeline.edge(k);
         let until = edge + timeline.period / 2.0;
@@ -952,9 +951,18 @@ pub fn characterise(
         .unwrap();
     }
     method.insert("energy".to_string(), text);
+    let is_physical_only = |cell: &str| {
+        tech.stdcells.fillers.iter().any(|(_, name)| name == cell)
+            || tech.stdcells.tap.as_ref().is_some_and(|t| t.cell == cell)
+    };
     let mut leakage = 0.0;
     for (cell, count) in inputs.cell_counts {
-        leakage += lib.cell_leakage_w(cell).map_err(|e| e.to_string())? * *count as f64;
+        let each = match lib.cell_leakage_w(cell) {
+            Ok(w) => w,
+            Err(_) if is_physical_only(cell) => 0.0,
+            Err(e) => return Err(e.to_string()),
+        };
+        leakage += each * *count as f64;
     }
     method.insert(
         "leakage".to_string(),
