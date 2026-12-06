@@ -156,13 +156,13 @@ struct Cli {
     #[arg(short = 'w', long, global = true, value_name = "DIR")]
     workspace: Option<PathBuf>,
 
-    /// Compute accelerator policy propagated to native RustEDA tools (env: RUSTEDA_DEVICE).
+    /// Compute accelerator policy propagated to native RustEDA tools (`auto` default; env: RUSTEDA_DEVICE).
     #[arg(
         long,
         global = true,
         env = "RUSTEDA_DEVICE",
         value_enum,
-        default_value_t = DeviceArg::Cpu
+        default_value_t = DeviceArg::Auto
     )]
     device: DeviceArg,
 
