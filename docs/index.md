@@ -1,15 +1,17 @@
 ---
+title: RustSRAM — Pure-Rust 3-PDK SRAM & Register-File Compiler
+description: Clean-room pure-Rust memory compiler (OpenRAM alternative) for IHP SG13G2, SKY130A, and GF180MCU D. Beats IHP prebuilt macros 94/94 1P & 58/58 2P with 0 losses, 0 legacy tool calls, 8192x32 scale, and --infer-sram RTL-to-GDS closure.
 hide:
   - toc
 ---
 
 <div class="eda-home" markdown>
 
-<p class="eda-eyebrow">CLEAN-ROOM · MEMORY COMPILER · PURE RUST</p>
+<p class="eda-eyebrow">CLEAN-ROOM · 3-PDK MEMORY COMPILER · PURE RUST</p>
 
 # Compiled SRAM &amp; register files that beat prebuilt foundry macros.
 
-<p class="eda-lead">Clean-room IHP SG13G2 memory compiler in pure Rust: drawn transistor-level periphery for single-port, two-port, and 1R1W SRAMs plus multi-port register files — emitting DRC/LVS-clean GDSII, LEF, SPICE/CDL, Verilog, and multi-corner Liberty views.</p>
+<p class="eda-lead">Clean-room pure-Rust memory compiler across IHP SG13G2, SKY130A HD, and GF180MCU D: drawn transistor-level periphery for single-port, two-port, and 1R1W SRAMs plus multi-port register files — verified natively with zero legacy tool calls and integrated with <code>rustsys --infer-sram</code>.</p>
 
 [CLI &amp; Workspace](cli.md){ .md-button .md-button--primary }
 [Benchmarks &amp; Scoreboards](benchmarks.md){ .md-button }
@@ -18,20 +20,20 @@ hide:
 
 <div class="eda-metrics">
   <div>
-    <strong>94 / 94</strong>
-    <span>1P SRAM metrics better than IHP SG13G2 prebuilt macros across 16 sizes (0 losses)</span>
+    <strong>94/94 &amp; 58/58</strong>
+    <span>1P (16 sizes) &amp; 2P (10 sizes) wins vs IHP SG13G2 prebuilt macros · 0 losses</span>
   </div>
   <div>
-    <strong>58 / 58</strong>
-    <span>2P SRAM metrics better than IHP SG13G2 prebuilt macros across all 10 sizes (0 losses)</span>
+    <strong>3 PDKs · 0 Legacy</strong>
+    <span>Self-sufficient native backend on IHP SG13G2, SKY130A &amp; GF180MCU (≤ 0.56% Lib error)</span>
   </div>
   <div>
-    <strong>26 / 26</strong>
-    <span>Drawn scoreboard macros pass all 5 KLayout DRC/LVS decks with 100% defect-control rejection</span>
+    <strong>8192×32 (256 Kb)</strong>
+    <span>Banked mux-8 macro compiles with 0 routing failures, 0/103 RustDRC &amp; bit-exact GDS</span>
   </div>
   <div>
-    <strong>−4.3% to −32.5%</strong>
-    <span>Compiled register-file outline area vs. synthesized RustSys at ≥ 128 bits</span>
+    <strong>81× Cells · 128× Power</strong>
+    <span>Auto <code>--infer-sram</code> RTL-to-GDS reduction vs flip-flop array (15/15–16/16 PASS)</span>
   </div>
 </div>
 

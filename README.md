@@ -3,10 +3,9 @@
 </p>
 
 <p align="center">
-  <strong>Clean-room, pure-Rust SRAM and multi-port register-file compiler for open PDKs.</strong><br>
-  94/94 1P &amp; 58/58 2P wins vs. IHP SG13G2 prebuilt macros · 0 losses · Drawn transistor-level periphery · GDS, LEF, SPICE, Verilog &amp; multi-corner Liberty<br><br>
-  <a href="https://lab-emi.github.io/RustSRAM/">Documentation</a> ·
-  <a href="https://lab-emi.github.io/RustEDA/modules/rustsram/">RustEDA Docs</a> ·
+  <strong>Clean-room, pure-Rust 3-PDK SRAM &amp; multi-port register-file compiler (OpenRAM / fixed-IP alternative for IHP SG13G2, SKY130A &amp; GF180MCU D).</strong><br>
+  94/94 1P &amp; 58/58 2P wins vs prebuilt IHP macros (0 losses) · 3-PDK self-sufficient (0 legacy tool calls) · 8192×32 banked mux-8 · Automatic <code>--infer-sram</code> flow<br><br>
+  <a href="https://lab-emi.github.io/RustEDA/modules/rustsram/">Documentation</a> ·
   <a href="https://github.com/lab-emi/RustEDA">RustEDA Suite</a> ·
   <a href="docs/benchmarks.md">Benchmarks</a> ·
   <a href="docs/scoreboard.md">1P Scoreboard</a> ·
@@ -21,9 +20,11 @@
 
 ## Why RustSRAM
 
-Open-source silicon flows typically depend on a fixed catalog of prebuilt SRAM hard macros (which lock designers into a handful of aspect ratios and pinouts) or synthesize register files as sea-of-gates flip-flops that burn excess area and wirelength. **RustSRAM** compiles arbitrary single-port (`1rw`), dual-port (`2rw`), simple two-port (`1r1w`) SRAMs and multi-port (`NrMw`) register files directly on **IHP SG13G2** in pure Rust:
+Open-source silicon flows typically depend on a fixed catalog of prebuilt SRAM hard macros (which lock designers into a handful of aspect ratios and pinouts), slow Python compilers (`OpenRAM`), or sea-of-gates flip-flop arrays that burn excess area and power. **RustSRAM** compiles arbitrary single-port (`1rw`), dual-port (`2rw`), simple two-port (`1r1w`) SRAMs and multi-port (`NrMw`) register files across **IHP SG13G2**, **SKY130A HD**, and **GF180MCU D 7T 5V0** in 100% pure Rust:
 
 - **Beats IHP SG13G2 Prebuilt Macros Across Every Measured Metric (0 Losses)**: Under identical flat Magic capacitance extraction and IHP PSP103 `ngspice` simulation, RustSRAM's drawn transistor-level periphery wins **94 / 94** measured single-port metrics across 16 sizes (`64×64` to `4096×16`) and **58 / 58** measured two-port metrics across all 10 prebuilt sizes (`64×22` to `1024×32`): **−2.7% to −39.3%** smaller area, **−8.8% to −42.2%** shorter slow-corner cycle time, **−4.7% to −38.9%** lower read energy, **−3.3% to −56.9%** lower write energy, and **−5.6% to −53.9%** lower leakage.
+- **3-PDK Self-Sufficient Native Backend (`legacy_tool_calls == 0`) & 256-Kbit Scale**: Compiles, verifies, and characterizes 3-corner Liberty across **IHP SG13G2**, **SKY130A HD**, and **GF180MCU D** using strictly native `RustDRC`, `RustLVS`, `RustRCX`, `RustSim`, and `RustSpice` OSDI (`0` routing failures, `0` DRC/antenna, LVS/Sim pass, same-extraction Liberty within **`0.012%` `t_acc` / `0.149%` `t_setup` / `0.045%` `t_hold` / `0.555%` slew** vs `ngspice-47`). Scales up to banked **`8192×32` (256 Kbit) mux-8** (`0` routing failures, `0/103` `RustDRC`, bit-exact `4.85 MiB` GDS).
+- **Automatic `--infer-sram` RTL-to-GDS Integration**: Couples directly to `rustsys synth --infer-sram` inside `rusteda flow run`, automatically replacing behavioral SV-2017 memory arrays with DRC/LVS-clean compiled hard macros (**24.6×–81.1× fewer stdcells**, **8.3×–18.1× smaller area**, **127.7× lower VCD power**, **`15/15`–`16/16` manufacturability PASS**).
 - **Drawn Transistor-Level Periphery on Bitcell Pitch**: Synthesizes custom DRC/LVS-clean transistor layouts (`rs_pm` bitline precharge/mux, `rs_rm` NMOS write drivers, `rs_sa` dual-rail self-timed sense amplifiers, `rs_rep4`/`rs_rep8` replica timing columns) directly on the bitcell array pitch—eliminating the area and power overhead of standard-cell peripheries.
 - **Smaller Register Files Than Synthesized Logic**: Compiled multi-port register files cut macro outline area by **4.3% to 32.5%** (`0.675×` at `32×32 2r1w`) and cell area by **14.3% to 37.7%** compared against `RustSys` synthesis (assuming 65% utilization) across every tested spec `≥ 128` bits.
 - **Adversarially Verified Physical & Functional Signoff**: All **26 / 26** drawn scoreboard macros (16 single-port + 10 two-port) and **10 / 10** out-of-distribution non-official macros (odd bitwidths `13`–`36`, mux `1`–`8`, `1rw`/`2rw`/`1r1w`/`3r1w`) pass all five KLayout PDK decks (`main` 579 rules, `maximal` 265 rules, `antenna` 31 rules, `density`, and strict-port `LVS`) with **100% defect-control rejection**. Critical-path post-layout Magic + PSP103 `ngspice` verification spans `1rw`, `2rw`, and `1r1w` (`≤ 1.28%` 5-corner timing delta vs. whole-macro simulation). All **14** reference macros pass all **8** `rustsram release` gates, and two compiled `1024×32` macros closed the full `RustEDA` Ibex RTL-to-GDS flow (`114/114` steps, 0 DRC/antenna, device-for-device LVS, 0 TT/SS timing violations).

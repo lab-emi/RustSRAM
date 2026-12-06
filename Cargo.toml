@@ -21,7 +21,7 @@ rustsram-verify = { path = "crates/rustsram-verify" }
 rustsram-char = { path = "crates/rustsram-char" }
 # The shared RustEDA workspace contract (revisions, locks, history, the rusteda.v1 envelope),
 # pinned to the foundation commit the superproject records.
-rusteda-workspace = { git = "https://github.com/lab-emi/RustEDA-Common.git", rev = "ed0a8e6ecd3cf4b56586a26ab845e29e6e58ca56" }
+rusteda-workspace = { git = "https://github.com/lab-emi/RustEDA-Common.git", rev = "a7de83cec7cf0f44ce84f3d9ee31a7fbad947c5c" }
 serde = { version = "=1.0.228", features = ["derive"] }
 # float_roundtrip: the decimal text of a stored f64 parses back to the same value.
 serde_json = { version = "=1.0.149", features = ["float_roundtrip"] }
