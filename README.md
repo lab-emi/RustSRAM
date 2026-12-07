@@ -34,7 +34,7 @@ Open-source silicon flows typically depend on a fixed catalog of prebuilt SRAM h
 
 ## Scoreboard Summary vs. IHP SG13G2 Prebuilt Macros
 
-All measurements use the identical extraction (`magic` flat, C-only), simulator (`ngspice` + PSP103), corners (`slow`/`typ`/`fast`), and stimulus harness in [`bench/scoreboard/`](bench/scoreboard/). Compiled read/write energy comes from the **untied whole-macro netlist**. Smaller is better everywhere; unmeasured cells are reported honestly as `unverified`.
+All measurements use the identical extraction (`magic` flat, C-only), simulator (`ngspice` + PSP103), corners (`slow`/`typ`/`fast`), and stimulus harness in [`bench/scoreboard/`](bench/scoreboard/) on Apple M6 (**100% CPU / 0% GPU** for macro compilation and native verification). Compiled read/write energy comes from the **untied whole-macro netlist**. Smaller is better everywhere; unmeasured cells are reported honestly as `unverified`.
 
 | Scoreboard | Measured Better | Equal / Worse | Unverified | Area Delta | Slow Cycle Delta | Read / Write Energy Delta | Typ / Fast Leakage Delta | KLayout DRC+LVS |
 | --- | ---: | ---: | ---: | --- | --- | --- | --- | --- |

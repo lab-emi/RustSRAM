@@ -74,7 +74,7 @@ hide:
 
 ## Scoreboard Highlights vs. IHP SG13G2 Prebuilt Macros
 
-Measured under identical flat Magic capacitance extraction, IHP PSP103 `ngspice` models, and corners (`bench/scoreboard/campaign.py`). Smaller is better in every column:
+Measured on Apple M6 (**100% CPU / 0% GPU** compilation) under identical flat Magic capacitance extraction, IHP PSP103 `ngspice` models, and corners (`bench/scoreboard/campaign.py`). Smaller is better in every column:
 
 | Macro (RustSRAM / Prebuilt) | Outline Area (µm²) | Slow Cycle (ns) | Read Energy (pJ) | Write Energy (pJ) | Typ Leakage (µW) | KLayout DRC+LVS |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
