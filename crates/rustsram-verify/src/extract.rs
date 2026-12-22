@@ -844,9 +844,10 @@ impl PostLayout {
         s
     }
 
-    /// A copy in which the devices of type `model` with a channel terminal on `port` are
-    /// removed: the output can no longer be driven to that device's rail. Returns `None`
-    /// when no such device exists.
+    /// A copy in which the devices of type `model` (including threshold/flavor variants of
+    /// the same pull-up MOSFET family) with a channel terminal on `port` are removed: the
+    /// output can no longer be driven to that device's rail. Returns `None` when no such
+    /// device exists.
     pub fn without_drivers(&self, port: &str, model: &str) -> Option<Self> {
         let node = self.node(port)?.to_string();
         let mut out = self.clone();
@@ -859,7 +860,9 @@ impl PostLayout {
                 .unwrap_or(tokens.len());
             let is_device = tokens[0].starts_with(['X', 'x', 'M', 'm']) && params >= 6;
             // A four-terminal device: drain, gate, source, body.
-            !(is_device && tokens[params - 1] == model && (tokens[1] == node || tokens[3] == node))
+            !(is_device
+                && is_pull_up_model(tokens[params - 1], model)
+                && (tokens[1] == node || tokens[3] == node))
         });
         let removed = before - out.lines.len();
         if removed == 0 {
@@ -868,6 +871,20 @@ impl PostLayout {
         out.devices -= removed;
         Some(out)
     }
+}
+
+/// Returns `true` when `model` belongs to the PDK's pull-up MOSFET family: exact match,
+/// an underscore-delimited variant of `pull_up_model` (such as `sky130_fd_pr__pfet_01v8_hvt`
+/// for `sky130_fd_pr__pfet_01v8`), or another explicit foundry PFET/PMOS model name.
+pub(crate) fn is_pull_up_model(model: &str, pull_up_model: &str) -> bool {
+    if model.eq_ignore_ascii_case(pull_up_model) {
+        return true;
+    }
+    let lower = model.to_ascii_lowercase();
+    let base = pull_up_model.to_ascii_lowercase();
+    (lower.starts_with(&base) && lower.as_bytes().get(base.len()) == Some(&b'_'))
+        || lower.contains("pfet")
+        || lower.contains("pmos")
 }
 
 #[cfg(test)]

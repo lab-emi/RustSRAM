@@ -36,7 +36,7 @@ use std::path::Path;
 
 use rustsram_tech::{Corner, Tech};
 
-use crate::extract::PostLayout;
+use crate::extract::{PostLayout, is_pull_up_model};
 use crate::simulator;
 use crate::tools::{self, Limits, ToolError};
 
@@ -244,7 +244,7 @@ pub fn measure_loads_with(
     // One channel terminal of a switched-off device, swung from its own rail to the
     // opposite one; the other terminals stay on its own rail.
     let mut channel = |s: &mut String, key: &str, class: &DeviceClass, junction: &str| {
-        let pull_up = class.model == tech.extract.pull_up_model;
+        let pull_up = is_pull_up_model(&class.model, &tech.extract.pull_up_model);
         let (own, own_v, opp_v) = if pull_up {
             ("hi", vdd, 0.0)
         } else {
@@ -266,7 +266,7 @@ pub fn measure_loads_with(
     let mut gate_measures = Vec::new();
     let mut models: Vec<&DeviceClass> = Vec::new();
     for (i, class) in classes.iter().enumerate() {
-        let pull_up = class.model == tech.extract.pull_up_model;
+        let pull_up = is_pull_up_model(&class.model, &tech.extract.pull_up_model);
         // Own rail, opposite rail, and the gate levels that switch the device off and on.
         let (own, opp, off, on) = if pull_up {
             ("hi", "0", vdd, 0.0)
@@ -531,7 +531,7 @@ pub(crate) fn reduce_with_observed(
             index[tokens[3]],
             index[tokens[4]],
         ];
-        let pull_up = tokens[5] == pull_up_model;
+        let pull_up = is_pull_up_model(tokens[5], pull_up_model);
         // Off: the gate is tied to the device's own rail.
         let off = rail[nodes[1] as usize] == Some(pull_up);
         devices.push(Device {
@@ -912,5 +912,47 @@ C3 mid2 VSS 4f
             description: String::new(),
         };
         assert!(reduce(&p, "VDD", "VSS", "pmos", &reduction, &loads(&classes)).is_err());
+    }
+
+    #[test]
+    fn hvt_pfet_variant_with_grounded_gate_stays_on() {
+        // SKY130 standard cells use `sky130_fd_pr__pfet_01v8_hvt` while `pull_up_model`
+        // names the bitcell `sky130_fd_pr__pfet_01v8`. A grounded gate turns a PMOS ON,
+        // so reduction must keep it rather than pruning it as an off NMOS.
+        let flat = "* SKY130 HVT PMOS variant\n\
+X0 OUT VGND VPWR VPWR sky130_fd_pr__pfet_01v8_hvt w=1.0u l=0.15u\n\
+X1 OUT VPWR VPWR VPWR sky130_fd_pr__pfet_01v8_hvt w=1.0u l=0.15u\n\
+X2 OUT VGND VGND VGND sky130_fd_pr__nfet_01v8 w=0.65u l=0.15u\n.end\n";
+        let ports: Vec<String> = ["VPWR", "VGND", "OUT"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let p = PostLayout::parse(flat, "drv", &ports).unwrap();
+        let classes = device_classes(&p);
+        let reduction = Reduction {
+            keep_pins: vec!["OUT".into()],
+            ties: Vec::new(),
+            description: String::new(),
+        };
+        let (r, s) = reduce(
+            &p,
+            "VPWR",
+            "VGND",
+            "sky130_fd_pr__pfet_01v8",
+            &reduction,
+            &loads(&classes),
+        )
+        .unwrap();
+        assert_eq!(s.devices_out, 1);
+        assert_eq!(s.tied_off, 2);
+        let spice = r.to_spice();
+        assert!(
+            spice.contains("X0 out vgnd vpwr vpwr sky130_fd_pr__pfet_01v8_hvt"),
+            "{spice}"
+        );
+        assert!(
+            r.without_drivers("OUT", "sky130_fd_pr__pfet_01v8")
+                .is_some()
+        );
     }
 }
