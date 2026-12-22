@@ -1,0 +1,18 @@
+# RustSRAM third-party notices
+
+Project code is covered by the [Apache License 2.0](LICENSES/Apache-2.0.txt).
+Retain [NOTICE](NOTICE) and all applicable upstream notices with copies.
+Dependencies and external inputs keep their own terms.
+
+## Memory characterization
+
+Separate the [one-port macro](docs/scoreboard.md), [two-port macro](docs/scoreboard_2p.md),
+[one-port cell](docs/scoreboard_standard_cell.md) and
+[two-port cell](docs/scoreboard_2p_standard_cell.md) comparisons.
+Each has its own source, configuration, views and process corners. Follow
+the linked result files for missing measurements and exclusions.
+
+IHP supplies the SG13G2 process and prebuilt memories used as reference
+inputs. Bitcells and library views retain their provider's terms. Confirm
+permission for each compiled view before redistribution. OpenRAM is a
+separate project. Its name alone identifies no measured comparator.

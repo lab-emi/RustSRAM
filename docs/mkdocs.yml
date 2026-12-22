@@ -1,5 +1,5 @@
 site_name: RustSRAM
-site_description: "Clean-room memory compiler for open PDKs: register files and single/two-port SRAM macros with GDS, LEF, SPICE, Verilog, and Liberty views."
+site_description: "Rust memory compiler for open PDKs: register files and single/two-port SRAM macros with GDS, LEF, SPICE, Verilog, and Liberty views."
 site_url: https://lab-emi.github.io/RustSRAM/
 repo_url: https://github.com/lab-emi/RustSRAM
 repo_name: lab-emi/RustSRAM

@@ -141,7 +141,7 @@ Rules that follow from what went wrong with existing compilers:
 4. **PDK updates are a regression run.** A new PDK tag recompiles the
    reference set and reruns every gate; the result table is published per PDK
    revision, failures included.
-5. **Clean room.** Existing compilers are not read or translated. Their
+5. **Source boundaries.** Existing compilers are not read or translated. Their
    outputs may be compared as black boxes.
 
 ## Phases

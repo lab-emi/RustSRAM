@@ -1,6 +1,6 @@
 # Architecture & Crate Graph
 
-RustSRAM is a clean-room, pure-Rust memory compiler (`#![deny(unsafe_code)]`) built around deterministic integer-DBU layout generation, PDK-agnostic generators driven by SHA-256-pinned technology files, and independent black-box verification with mandatory defect controls.
+RustSRAM is a Rust memory compiler (`#![deny(unsafe_code)]`) built around deterministic integer-DBU layout generation, PDK-agnostic generators driven by SHA-256-pinned technology files, and independent black-box verification with mandatory defect controls.
 
 ## Workspace Crate Graph
 
