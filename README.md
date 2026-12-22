@@ -15,7 +15,9 @@ Memory generation, implemented in Rust. Generate SRAM layouts, netlists and timi
 
 ## Scope
 
+<!-- facts:RustSRAM -->
 In the IHP macro scoreboards, 94 of 108 single-port comparisons and 58 of 60 two-port comparisons favored RustSRAM. The remaining 14 and 2 entries were unmeasured. These are metric comparisons on specific macro configurations.
+<!-- /facts:RustSRAM -->
 
 Check the exact port configuration, bitcell, corners and reference coverage for each view.
 
