@@ -9,7 +9,9 @@ docs_dir: .
 site_dir: ../.work/docs-site
 exclude_docs: |
   /mkdocs.yml
+  /requirements.in
   /requirements.txt
+  /_tools/
 strict: true
 theme:
   name: material
