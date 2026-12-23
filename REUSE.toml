@@ -1,0 +1,18 @@
+version = 1
+
+# Project characterization settings do not cover provider bitcells or memory views.
+# The documentation notice annotation covers the compilation. Component terms remain intact.
+[[annotations]]
+path = [
+    ".gitignore", ".github/workflows/*", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
+    "README.md", "NOTICE", "THIRD_PARTY_NOTICES.md", "crates/**/Cargo.toml", "crates/**/*.rs",
+    "docs/**/*.md", "docs/assets/*.svg", "docs/assets/*.gif", "clippy.toml", "deny.toml",
+    "rustfmt.toml", "docs/mkdocs.yml", "docs/requirements.in", "docs/requirements.txt",
+    "docs/stylesheets/rusteda.css", "docs/_tools/package_material.py",
+    "specs/**/*.toml", "tech/*.toml", "scripts/**/*.py", "scripts/*.sh", "scripts/shims/pmap",
+    "bench/**/*.py", "bench/**/*.sh", "bench/prebuilt/cfg/*.json", "bench/prebuilt/results.json",
+    "bench/scoreboard/results/*.json", "scripts/deck/*.sh", "docs/_tools/site-notices.txt",
+]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 RustEDA contributors"
+SPDX-License-Identifier = "Apache-2.0"
