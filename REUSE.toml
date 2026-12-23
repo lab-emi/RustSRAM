@@ -8,6 +8,7 @@ path = [
     "README.md", "NOTICE", "THIRD_PARTY_NOTICES.md", "crates/**/Cargo.toml", "crates/**/*.rs",
     "docs/**/*.md", "docs/assets/*.svg", "docs/assets/*.gif", "clippy.toml", "deny.toml",
     "rustfmt.toml", "docs/mkdocs.yml", "docs/requirements.in", "docs/requirements.txt",
+    "docs/stylesheets/accessibility.css", "docs/javascripts/navigation.js",
     "docs/stylesheets/rusteda.css", "docs/_tools/package_material.py",
     "specs/**/*.toml", "tech/*.toml", "scripts/**/*.py", "scripts/*.sh", "scripts/shims/pmap",
     "bench/**/*.py", "bench/**/*.sh", "bench/prebuilt/cfg/*.json", "bench/prebuilt/results.json",
